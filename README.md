@@ -7,7 +7,7 @@ sueltos:
 | Motor | Qué hace | Dónde se usa |
 |---|---|---|
 | **ROVSKA** | Auditoría ofensiva/defensiva, MITRE ATT&CK, PTES, OSSTMM, OWASP, CWE, informes | Pestañas del panel |
-| **MIDGARD** | Auditoría determinista con perfiles nmap y evidencias verificables | Pestaña **MIDGARD** |
+| **MIDGARD** | Inventario determinista con perfiles nmap y evidencias verificables | Tipo de trabajo en el **Panel**; visor en **Evidencias** |
 | **NETMAP** | Mapa de red por ARP + fingerprint, inventario visual | Pestaña **Netmap** |
 | **LibreNMS** | Inventario SNMP, histórico y topología L2 cuando hay SNMP | Servicio Docker enlazado |
 
@@ -16,7 +16,7 @@ sueltos:
 | Servicio | URL |
 |---|---|
 | Panel unificado | `http://192.168.88.252:8780/` |
-| MIDGARD | `http://192.168.88.252:8780/#midgard` |
+| Evidencias (antes MIDGARD) | `http://192.168.88.252:8780/#midgard` |
 | Netmap | `http://192.168.88.252:8780/#netmap` |
 | LibreNMS | `http://192.168.88.252:8780/#librenms` (servicio real en `:8000`) |
 | Por Tailscale | igual, con `100.88.33.77` |
@@ -42,6 +42,18 @@ Las vistas internas usan hash (`#midgard`, `#netmap`, `#librenms`). Las URLs ant
 - **Operaciones** reúne el formulario para lanzar herramientas y su catálogo
   completo con la disponibilidad de cada binario. En **Panel** solo queda un
   resumen con enlace al catálogo.
+- **Nuevo trabajo** en **Panel** pide el objetivo una sola vez y ofrece dos
+  tipos: **Auditoría ROVSKA** (cadena completa de herramientas, hallazgos e
+  informes) o **Inventario MIDGARD** (solo nmap con perfil cerrado). En ambos
+  casos el paquete de evidencia se genera con el mismo escaneo: no hay un
+  segundo nmap. La pestaña **Evidencias** (antes MIDGARD) es un visor de solo
+  lectura con los paquetes de ambos motores. El detalle muestra el origen
+  (`ROVSKA` o `MIDGARD`), el perfil, los hosts y los artefactos con sus hashes.
+- La evidencia de ROVSKA se guarda en `evidence/rovska-<scan_id>/` con
+  `command.txt`, XML crudo de nmap, `hosts.json`, `hosts.csv`, `findings.json`,
+  `report.html`, `summary.md` y `manifest.json` con SHA-256 por artefacto. El
+  manifiesto declara `tool: ROVSKA`, `ai_runtime: false` y `telemetry: false`.
+  Desde la CLI se activa con `--evidence`.
 - **Hydra** acepta las listas en el JSON (`users`/`passwords`) o en ficheros
   subidos desde el formulario: usuarios, contraseñas o un combinado
   `usuario:contraseña` (prioritario). Los ficheros se guardan con permisos
@@ -166,7 +178,7 @@ ROVSKA-MIDGARD/
 ├── netmap/             netmap.py, mapgen.py, map/ y su documentación
 ├── web/                SPA: index.html, app.js, styles.css
 ├── data/               base de datos, informes, evidencias y trabajo
-├── evidence/           evidencias de MIDGARD
+├── evidence/           evidencias de ROVSKA y MIDGARD
 ├── tests/              tests de ROVSKA
 ├── midgard_tests/      tests de MIDGARD
 ├── docker/kali/        imagen rovvska/kali-tools
@@ -182,6 +194,7 @@ ROVSKA-MIDGARD/
 
 ```bash
 ./run.sh midgard scan 192.168.88.0/24 -p quick -y
+python3 -m rovvska scan 192.168.1.0/24 --profile quick --evidence
 ./run.sh midgard ls
 ./run.sh netmap wlan0
 ./run.sh librenms-status

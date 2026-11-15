@@ -140,6 +140,70 @@ class AdoptPersistedTests(unittest.TestCase):
         self.assertTrue(data["live"])
         self.assertEqual(data["status"], "running")
 
+    def test_runs_list_exposes_package_origin(self) -> None:
+        for name, tool in (
+            ("rovska-scan_abc", "ROVSKA"),
+            ("20261108-050000-full-192_168_88_0_24", "MIDGARD"),
+        ):
+            run = self.evidence / name
+            run.mkdir(parents=True)
+            (run / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "tool": tool,
+                        "target": "192.168.88.0/24",
+                        "profile": "full",
+                        "status": "ok",
+                        "counts": {"hosts": 3},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        rows = {row["run_id"]: row for row in integrations.midgard_runs()}
+
+        self.assertEqual(rows["rovska-scan_abc"]["tool"], "ROVSKA")
+        self.assertEqual(rows["20261108-050000-full-192_168_88_0_24"]["tool"], "MIDGARD")
+        self.assertEqual(rows["rovska-scan_abc"]["hosts"], 3)
+
+    def test_manifest_without_tool_is_read_as_midgard(self) -> None:
+        self._write_evidence("20261108-050000-full-192_168_88_0_24", "192.168.88.0/24")
+        rows = integrations.midgard_runs()
+        self.assertEqual(rows[0]["tool"], "MIDGARD")
+
+    def test_evidence_viewer_reads_a_rovska_package(self) -> None:
+        from rovvska import evidence_pack
+
+        report_data = {
+            "counts": {"total": 1},
+            "risk": {"score": 15, "label": "ALTO"},
+            "hosts": [
+                {
+                    "ip": "10.0.0.5",
+                    "os": "Linux",
+                    "type": "servidor",
+                    "risk": 15,
+                    "ports": [{"port": 22, "proto": "tcp", "state": "open", "name": "ssh"}],
+                }
+            ],
+            "findings": [{"severity": "ALTO", "title": "SSH expuesto", "host": "10.0.0.5"}],
+        }
+        run = evidence_pack.build(
+            scan_id="scan_viewer",
+            target="10.0.0.0/24",
+            profile="quick",
+            report_data=report_data,
+            root=self.evidence,
+        )
+
+        data = integrations.midgard_run(run.name)
+
+        self.assertEqual(data["manifest"]["tool"], "ROVSKA")
+        self.assertEqual(data["manifest"]["counts"]["hosts"], 1)
+        self.assertEqual(data["hosts"][0]["ip"], "10.0.0.5")
+        self.assertIn("report.html", [item["name"] for item in data["artifacts"]])
+        self.assertIn("# ROVSKA", data["report"])
+
 
 class CancelJobTests(unittest.TestCase):
     def setUp(self) -> None:

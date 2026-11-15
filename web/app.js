@@ -28,6 +28,28 @@ const PROFILES = [
   ["attack", "Ataque controlado"],
 ];
 
+/* Perfiles cerrados de MIDGARD (solo nmap). Se sustituyen por los que anuncie
+   la API cuando estén disponibles. */
+const MIDGARD_PROFILES = [
+  ["quick", "Rápido"],
+  ["full", "Completo"],
+  ["discovery", "Descubrimiento"],
+  ["infra", "Infraestructura"],
+  ["web", "Web"],
+  ["router", "Router / CPE"],
+];
+
+const SCAN_KINDS = {
+  audit: {
+    button: "Lanzar auditoría",
+    hint: "Cadena completa de herramientas con hallazgos e informes. La evidencia verificable se genera con este mismo escaneo.",
+  },
+  inventory: {
+    button: "Lanzar inventario",
+    hint: "Solo nmap con perfil cerrado: hosts, puertos, SO y paquete de evidencia. Sin análisis de vulnerabilidades.",
+  },
+};
+
 /* Temas de color: solo cambian las variables CSS, nunca la estructura ni las
    alertas semánticas. La elección se guarda en este navegador. */
 const THEME_KEY = "rovska.theme";
@@ -642,36 +664,87 @@ function renderFoot() {
 
 /* ---------- vista: panel ---------- */
 
+function scanProfileRows(kind) {
+  if (kind !== "inventory") return PROFILES;
+  const rows = state.mg.profiles
+    .filter((profile) => profile.id !== "custom")
+    .map((profile) => [profile.id, profile.label]);
+  return rows.length ? rows : MIDGARD_PROFILES;
+}
+
+function scanProfileOptions(kind) {
+  return scanProfileRows(kind)
+    .map(([value, label]) => `<option value="${esc(value)}"${value === "quick" ? " selected" : ""}>${esc(label)}</option>`)
+    .join("");
+}
+
+function syncScanKind(form) {
+  if (!form) return;
+  const kind = form.querySelector('[name="kind"]')?.value === "inventory" ? "inventory" : "audit";
+  const select = form.querySelector('[name="profile"]');
+  if (select) {
+    const previous = select.value;
+    select.innerHTML = scanProfileOptions(kind);
+    const values = [...select.options].map((option) => option.value);
+    select.value = values.includes(previous) ? previous : (values.includes("quick") ? "quick" : values[0] || "");
+  }
+  form.querySelectorAll("[data-scan-only]").forEach((field) => {
+    field.style.display = field.dataset.scanOnly === kind ? "" : "none";
+  });
+  const hint = form.querySelector("[data-scan-kind-hint]");
+  if (hint) hint.textContent = SCAN_KINDS[kind].hint;
+  const profileHint = form.querySelector("[data-scan-profile-hint]");
+  if (profileHint) {
+    profileHint.textContent = kind === "inventory"
+      ? "Perfil cerrado de MIDGARD: solo nmap."
+      : "Cadena de herramientas de ROVSKA.";
+  }
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.textContent = SCAN_KINDS[kind].button;
+}
+
 function scanForm(idPrefix = "ov") {
-  const options = PROFILES.map(([value, label]) => `<option value="${esc(value)}"${value === "quick" ? " selected" : ""}>${esc(label)}</option>`).join("");
   const pve = pveConfig();
   const pveField = pve.configured
-    ? `<div class="field full pve-scan-options">
+    ? `<div class="field full pve-scan-options" data-scan-only="audit">
         <label class="check"><input type="checkbox" name="proxmox_include" ${pve.include_in_scans !== false ? "checked" : ""}> Incluir VM/LXC de Proxmox en la lista</label>
         <label class="check"><input type="checkbox" name="proxmox_validate"> Validar acceso Proxmox antes de escanear</label>
         <span class="hint">Inventario por API de solo lectura. <a href="#settings">Ajustes Proxmox</a>.</span>
       </div>`
-    : `<div class="field full"><span class="hint">Proxmox: <a href="#settings">configura la API de solo lectura</a> para mostrar VM/LXC.</span></div>`;
+    : `<div class="field full" data-scan-only="audit"><span class="hint">Proxmox: <a href="#settings">configura la API de solo lectura</a> para mostrar VM/LXC.</span></div>`;
   return `<form class="form-grid" data-form="scan">
     <div class="field full">
       <label for="${idPrefix}-target">Objetivo autorizado</label>
       <input id="${idPrefix}-target" name="target" placeholder="192.168.1.0/24 · 10.0.0.10 · host.interno" required autocomplete="off">
-      <span class="hint">Solo redes propias o con autorización expresa. Los objetivos públicos requieren ROVSKA_ALLOW_PUBLIC=1.</span>
+      <span class="hint">Se pide una sola vez. Solo redes propias o con autorización expresa; los objetivos públicos requieren ROVSKA_ALLOW_PUBLIC=1.</span>
+    </div>
+    <div class="field">
+      <label for="${idPrefix}-kind">Tipo de trabajo</label>
+      <select id="${idPrefix}-kind" name="kind">
+        <option value="audit" selected>Auditoría ROVSKA · análisis + evidencia</option>
+        <option value="inventory">Inventario MIDGARD · solo nmap + evidencia</option>
+      </select>
+      <span class="hint" data-scan-kind-hint>${esc(SCAN_KINDS.audit.hint)}</span>
     </div>
     <div class="field">
       <label for="${idPrefix}-profile">Perfil</label>
-      <select id="${idPrefix}-profile" name="profile">${options}</select>
+      <select id="${idPrefix}-profile" name="profile">${scanProfileOptions("audit")}</select>
+      <span class="hint" data-scan-profile-hint>Cadena de herramientas de ROVSKA.</span>
     </div>
-    <div class="field">
+    <div class="field" data-scan-only="audit">
       <label for="${idPrefix}-options">Opciones (JSON)</label>
       <input id="${idPrefix}-options" name="options" placeholder='{"top_ports":1000}' autocomplete="off">
+    </div>
+    <div class="field" data-scan-only="audit">
+      <label class="check"><input type="checkbox" name="evidence" checked> Guardar paquete de evidencia verificable</label>
+      <span class="hint">XML de nmap, hosts, informe y hashes SHA-256 en <span class="mono">evidence/</span>. No lanza un segundo escaneo.</span>
     </div>
     ${pveField}
     <div class="field full">
       <label class="check"><input type="checkbox" name="authorization"> Confirmo autorización expresa (obligatorio para objetivos públicos)</label>
     </div>
     <div class="actions full">
-      <button class="btn primary" type="submit">Lanzar escaneo</button>
+      <button class="btn primary" type="submit">${esc(SCAN_KINDS.audit.button)}</button>
       <span class="hint">Se ejecuta en segundo plano; el log se abre automáticamente.</span>
     </div>
   </form>`;
@@ -688,7 +761,7 @@ function renderWelcome() {
     ${active.length ? "" : `<pre>docker compose up -d
 python3 -m rovvska scan 192.168.1.0/24 --profile quick</pre>`}
     <div class="panel" style="padding:16px;margin-top:18px;text-align:left">
-      <div class="section-title">Nuevo escaneo</div>
+      <div class="section-title">Nuevo trabajo</div>
       ${scanForm("welcome")}
       <div class="note" style="margin-top:12px">${toolsAvailabilityHtml()}</div>
     </div>
@@ -796,7 +869,7 @@ function renderOverview() {
   <div class="section-title mt">Comprobaciones positivas</div>
   ${goodList(g.good_checks)}
 
-  <div class="section-title mt">Nuevo escaneo</div>
+  <div class="section-title mt">Nuevo trabajo</div>
   <div class="panel" style="padding:16px">${scanForm("ov")}</div>
   <div class="note" style="margin-top:10px">${toolsAvailabilityHtml()}</div>
 
@@ -2341,91 +2414,52 @@ function stopIntegrationTimers() {
 
 function renderMidgard() {
   const mg = state.mg;
+  const tools = {};
+  for (const run of mg.runs) {
+    const tool = run.tool || "MIDGARD";
+    tools[tool] = (tools[tool] || 0) + 1;
+  }
+  const origin = Object.entries(tools).map(([tool, count]) => `${tool} ${count}`).join(" · ") || "sin paquetes";
   return `
   <section class="panel hero">
     <div class="hero-main">
-      <div class="kicker">MIDGARD</div>
-      <h2>Auditoría determinista <span class="thin">sin IA</span></h2>
-      <div class="hero-sub">nmap dentro de Docker, con perfiles y evidencias verificables. Mismo panel, mismo puerto, sin telemetría.</div>
+      <div class="kicker">EVIDENCIAS</div>
+      <h2>Paquetes verificables <span class="thin">sin IA</span></h2>
+      <div class="hero-sub">Cada trabajo deja una carpeta autocontenida en <span class="mono">evidence/</span> con XML de nmap, hosts, informe y hashes SHA-256. El objetivo se pide una sola vez, en el Panel.</div>
       <div class="hero-tags">
-        <span class="chip">perfiles <b id="mg-profiles-count">${mg.profiles.length}</b></span>
-        <span class="chip">ejecuciones <b id="mg-runs-count">${mg.runs.length}</b></span>
+        <span class="chip">paquetes <b id="mg-runs-count">${mg.runs.length}</b></span>
+        <span class="chip">origen <b id="mg-origin">${esc(origin)}</b></span>
         <span class="chip">estado <b id="mg-state">listo</b></span>
+      </div>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn primary" type="button" data-action="go-panel">Nuevo trabajo en el Panel</button>
+        <button class="btn" type="button" data-action="mg-refresh">Actualizar</button>
       </div>
     </div>
   </section>
 
-  <div class="section-title mt">Nueva auditoría</div>
+  <div class="section-title mt">Trabajo en curso</div>
   <div class="panel tool-pad">
-    <form data-form="midgard" class="tool-form-grid">
-      <div class="field">
-        <label for="mg-target">Objetivo</label>
-        <input id="mg-target" name="target" placeholder="192.168.88.0/24" autocomplete="off" spellcheck="false" required>
-      </div>
-      <div class="field">
-        <label for="mg-profile">Perfil</label>
-        <select id="mg-profile" name="profile"><option value="quick">Rápido</option></select>
-        <div class="hint" id="mg-profile-hint"></div>
-      </div>
-      <div class="field">
-        <label aria-hidden="true">&nbsp;</label>
-        <button class="btn primary" type="submit" id="mg-run">Lanzar auditoría</button>
-      </div>
-    </form>
-    <label class="check" style="margin-top:10px">
-      <input type="checkbox" name="authorized" id="mg-authorized">
-      Tengo autorización escrita para auditar este objetivo
-    </label>
-    <div class="note" style="margin-top:10px">Los objetivos públicos quedan bloqueados salvo <code>MIDGARD_ALLOW_PUBLIC=1</code> y la casilla de autorización.</div>
-    <div class="tool-status" id="mg-status">Listo. Elige objetivo y perfil.</div>
+    <div class="tool-status" id="mg-status">Listo. Lanza auditorías o inventarios desde el Panel.</div>
     <pre class="log tool-log" id="mg-log" hidden></pre>
   </div>
 
-  <div class="tool-grid-2">
-    <section class="panel tool-pad">
-      <div class="section-title" style="margin-bottom:8px">Trabajos recientes
-        <button class="btn small" type="button" data-action="mg-refresh">Actualizar</button>
-      </div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Inicio</th><th>Perfil · objetivo</th><th>Estado</th><th></th></tr></thead>
-        <tbody id="mg-jobs-body"><tr><td colspan="4" class="muted">Cargando…</td></tr></tbody>
-      </table></div>
-    </section>
+  <div class="section-title mt">Trabajos recientes</div>
+  <section class="panel tool-pad">
+    <div class="table-wrap"><table>
+      <thead><tr><th>Inicio</th><th>Perfil · objetivo</th><th>Estado</th><th></th></tr></thead>
+      <tbody id="mg-jobs-body"><tr><td colspan="4" class="muted">Cargando…</td></tr></tbody>
+    </table></div>
+  </section>
 
-    <section class="panel tool-pad">
-      <div class="section-title" style="margin-bottom:8px">Evidencias en <span class="mono">evidence/</span></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Fecha</th><th>Objetivo</th><th>Perfil</th><th class="num">Hosts</th><th></th></tr></thead>
-        <tbody id="mg-runs-body"><tr><td colspan="5" class="muted">Cargando…</td></tr></tbody>
-      </table></div>
-    </section>
-  </div>
+  <div class="section-title mt">Paquetes guardados</div>
+  <section class="panel tool-pad">
+    <div class="table-wrap"><table>
+      <thead><tr><th>Fecha</th><th>Origen</th><th>Objetivo</th><th>Perfil</th><th class="num">Hosts</th><th></th></tr></thead>
+      <tbody id="mg-runs-body"><tr><td colspan="6" class="muted">Cargando…</td></tr></tbody>
+    </table></div>
+  </section>
   `;
-}
-
-function paintMidgardProfiles() {
-  const select = document.getElementById("mg-profile");
-  if (!select) return;
-  const current = select.value;
-  select.innerHTML = state.mg.profiles
-    .map((profile) => `<option value="${esc(profile.id)}">${esc(profile.label)} · ${esc(profile.id)}</option>`)
-    .join("");
-  if (state.mg.profiles.some((profile) => profile.id === current)) {
-    select.value = current;
-  } else if (state.mg.profiles.some((profile) => profile.id === "quick")) {
-    select.value = "quick";
-  }
-  const count = document.getElementById("mg-profiles-count");
-  if (count) count.textContent = String(state.mg.profiles.length);
-  updateMidgardProfileHint();
-}
-
-function updateMidgardProfileHint() {
-  const select = document.getElementById("mg-profile");
-  const hint = document.getElementById("mg-profile-hint");
-  if (!select || !hint) return;
-  const profile = state.mg.profiles.find((item) => item.id === select.value);
-  hint.textContent = profile ? profile.description : "";
 }
 
 function paintMidgardJobs() {
@@ -2450,10 +2484,11 @@ function paintMidgardRuns() {
   const tbody = document.getElementById("mg-runs-body");
   if (tbody) {
     if (!state.mg.runs.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="muted">Sin evidencias guardadas.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">Sin evidencias guardadas.</td></tr>';
     } else {
       tbody.innerHTML = state.mg.runs.map((run) => `<tr>
         <td>${esc(fmtDate(run.created_at) || run.run_id)}</td>
+        <td><b>${esc(run.tool || "MIDGARD")}</b></td>
         <td>${esc(run.target || "—")}</td>
         <td>${esc(run.profile || "—")}</td>
         <td class="num">${esc(run.hosts ?? 0)}</td>
@@ -2463,6 +2498,15 @@ function paintMidgardRuns() {
   }
   const count = document.getElementById("mg-runs-count");
   if (count) count.textContent = String(state.mg.runs.length);
+  const tools = {};
+  for (const run of state.mg.runs) {
+    const tool = run.tool || "MIDGARD";
+    tools[tool] = (tools[tool] || 0) + 1;
+  }
+  const origin = document.getElementById("mg-origin");
+  if (origin) {
+    origin.textContent = Object.entries(tools).map(([tool, total]) => `${tool} ${total}`).join(" · ") || "sin paquetes";
+  }
 }
 
 function paintMidgardJob(job, lines) {
@@ -2497,9 +2541,11 @@ async function refreshMidgard(force = false) {
     state.mg.profiles = profiles || [];
     state.mg.runs = runs || [];
     state.mg.jobs = jobs || [];
-    paintMidgardProfiles();
     paintMidgardJobs();
     paintMidgardRuns();
+    document.querySelectorAll('form[data-form="scan"]').forEach((form) => {
+      if (form.querySelector('[name="kind"]')?.value === "inventory") syncScanKind(form);
+    });
     const running = state.mg.jobs.find((job) => job.status === "running");
     if (running && !state.mg.timer) {
       const known = state.mg.job;
@@ -2552,41 +2598,6 @@ function followMidgardJob(jobId) {
   state.mg.timer = setInterval(tick, 1400);
 }
 
-async function submitMidgard(form) {
-  const target = String(form.querySelector('[name="target"]')?.value || "").trim();
-  const profile = String(form.querySelector('[name="profile"]')?.value || "quick");
-  const authorized = Boolean(form.querySelector('[name="authorized"]')?.checked);
-  if (!target) {
-    toast("Escribe un objetivo", true);
-    return;
-  }
-  const button = form.querySelector('button[type="submit"]');
-  if (button) button.disabled = true;
-  state.mg.job = null;
-  state.mg.log = [];
-  const statusEl = document.getElementById("mg-status");
-  if (statusEl) statusEl.textContent = "Lanzando auditoría…";
-  const logEl = document.getElementById("mg-log");
-  if (logEl) {
-    logEl.hidden = false;
-    logEl.textContent = "Preparando nmap…";
-  }
-  try {
-    const job = await api("/api/midgard/run", {
-      method: "POST",
-      body: JSON.stringify({ target, profile, authorized }),
-    });
-    toast(`MIDGARD ${job.id} en curso`);
-    followMidgardJob(job.id);
-    refreshMidgard(true);
-    setTimeout(() => load(), 1200);
-  } catch (error) {
-    if (button) button.disabled = false;
-    if (statusEl) statusEl.innerHTML = `<span class="op-status error">error</span> ${esc(error.message)}`;
-    toast(error.message, true);
-  }
-}
-
 async function showMidgardRun(runId) {
   try {
     const data = await api(`/api/midgard/runs/${encodeURIComponent(runId)}`);
@@ -2612,8 +2623,9 @@ async function showMidgardRun(runId) {
         <td class="mono">${esc(ports)}</td>
       </tr>`;
     }).join("");
-    openModal(`MIDGARD · ${runId}`, `
+    openModal(`${manifest.tool || "Evidencia"} · ${runId}`, `
       <div class="hero-tags" style="margin-bottom:10px">
+        <span class="chip">origen <b>${esc(manifest.tool || "MIDGARD")}</b></span>
         <span class="chip">objetivo <b>${esc(manifest.target || "—")}</b></span>
         <span class="chip">perfil <b>${esc(manifest.profile || "—")}</b></span>
         <span class="chip">hosts <b>${esc(counts.hosts ?? hosts.length ?? data.artifacts?.length ?? 0)}</b></span>
@@ -3027,8 +3039,10 @@ async function load(showSpinner = false) {
 async function submitScan(form) {
   const fd = new FormData(form);
   const target = String(fd.get("target") || "").trim();
+  const kind = fd.get("kind") === "inventory" ? "inventory" : "audit";
   const profile = String(fd.get("profile") || "quick");
-  const raw = String(fd.get("options") || "").trim();
+  const authorized = fd.get("authorization") === "on";
+  const raw = kind === "audit" ? String(fd.get("options") || "").trim() : "";
   let options = {};
   if (raw) {
     try {
@@ -3041,6 +3055,15 @@ async function submitScan(form) {
   const button = form.querySelector('button[type="submit"]');
   if (button) button.disabled = true;
   try {
+    if (kind === "inventory") {
+      const job = await api("/api/midgard/run", {
+        method: "POST",
+        body: JSON.stringify({ target, profile, authorized }),
+      });
+      toast(`Inventario MIDGARD ${job.id} en curso`);
+      setTimeout(() => load(), 1500);
+      return;
+    }
     const pve = pveConfig();
     const pveInclude = form.querySelector('[name="proxmox_include"]');
     const pveValidate = form.querySelector('[name="proxmox_validate"]');
@@ -3056,16 +3079,17 @@ async function submitScan(form) {
         .catch((error) => ({ ok: false, error: error.message }));
       if (!check.ok) toast(`Proxmox no validó: ${check.error || "sin conexión"}. El escaneo continúa.`, true);
     }
+    options.evidence = fd.get("evidence") === "on";
     const result = await api("/api/scans", {
       method: "POST",
       body: JSON.stringify({
         target,
         profile,
         options,
-        authorization: fd.get("authorization") === "on",
+        authorization: authorized,
       }),
     });
-    toast(`Escaneo ${result.scan_id} en cola`);
+    toast(`Escaneo ${result.scan_id} en cola${options.evidence ? " · con evidencia" : ""}`);
     watchScan(result.scan_id);
     setTimeout(() => load(), 1500);
   } catch (error) {
@@ -3348,10 +3372,6 @@ brand.addEventListener("keydown", (event) => {
   }
 });
 
-detail.addEventListener("change", (event) => {
-  if (event.target && event.target.id === "mg-profile") updateMidgardProfileHint();
-});
-
 sidebar.addEventListener("click", (event) => {
   const gear = event.target.closest("#side-gear");
   if (gear) {
@@ -3573,6 +3593,13 @@ detail.addEventListener("click", (event) => {
     refreshMidgard(true);
     return;
   }
+  if (action.dataset.action === "go-panel") {
+    state.view = "overview";
+    state.hostIp = null;
+    setHash("overview");
+    render();
+    return;
+  }
   if (action.dataset.action === "go-tasks") {
     state.view = "tasks";
     state.hostIp = null;
@@ -3649,6 +3676,11 @@ detail.addEventListener("click", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  const scanFormEl = event.target.closest('form[data-form="scan"]');
+  if (scanFormEl && event.target.name === "kind") {
+    syncScanKind(scanFormEl);
+    return;
+  }
   const form = event.target.closest('form[data-form="operation"]');
   if (!form) return;
   if (event.target.name === "tool") {
@@ -3674,7 +3706,6 @@ document.addEventListener("submit", (event) => {
     state.compareTarget = form.querySelector('select[name="target"]')?.value || "";
     loadCompare();
   } else if (kind === "import") submitImport(form);
-  else if (kind === "midgard") submitMidgard(form);
   else if (kind === "netmap") submitNetmap(form);
   else if (kind === "proxmox") submitProxmox(form);
 });

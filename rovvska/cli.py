@@ -189,6 +189,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         options["snmp_udp"] = True
     if args.wordlist:
         options["wordlist"] = args.wordlist
+    if getattr(args, "evidence", False):
+        options["evidence"] = True
 
     decision = check_target(args.target, SETTINGS, args.authorization)
     if not decision.allowed:
@@ -427,6 +429,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--snmp",
         action="store_true",
         help="sonda UDP/161 para obtener sysDescr/versión exacta (SNMP)",
+    )
+    p_scan.add_argument(
+        "--evidence",
+        action="store_true",
+        help="genera también un paquete de evidencia verificable con el mismo escaneo",
     )
     p_scan.add_argument(
         "--authorization",

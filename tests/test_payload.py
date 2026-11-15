@@ -155,10 +155,18 @@ class MidgardPayloadTests(unittest.TestCase):
         self.evidence = Path(tempfile.mkdtemp(prefix="rovska-evidence-"))
         self.addCleanup(shutil.rmtree, self.evidence, ignore_errors=True)
 
-    def _write_run(self, name: str, target: str, hosts: list[dict], status: str = "ok") -> None:
+    def _write_run(
+        self,
+        name: str,
+        target: str,
+        hosts: list[dict],
+        status: str = "ok",
+        tool: str = "MIDGARD",
+    ) -> None:
         run = self.evidence / name
         run.mkdir(parents=True, exist_ok=True)
         manifest = {
+            "tool": tool,
             "target": target,
             "profile": "full",
             "status": status,
@@ -226,6 +234,22 @@ class MidgardPayloadTests(unittest.TestCase):
         self.assertEqual(host["ports"][0]["port"], 22)
         self.assertEqual(payload["global"]["source"], "midgard")
         self.assertEqual(payload["global"]["target"], "192.168.88.0/24")
+
+    def test_rovska_package_is_not_used_as_scan_context(self) -> None:
+        _add_scan("scan_real", "192.168.1.0/24", "2026-02-01 09:00:00")
+        _add_host("scan_real", "192.168.1.10", "Ubuntu 22.04")
+        self._write_run(
+            "rovska-scan_real",
+            "192.168.1.0/24",
+            [{"ip": "192.168.1.10", "os": {"name": "Ubuntu"}, "ports": []}],
+            tool="ROVSKA",
+        )
+
+        payload = self._payload()
+
+        self.assertEqual(payload["global"]["scan_id"], "scan_real")
+        self.assertEqual(payload["global"]["source"], "rovska")
+        self.assertEqual({host["ip"] for host in payload["hosts"]}, {"192.168.1.10"})
 
     def test_single_ip_scan_after_midgard_sweep_is_merged(self) -> None:
         self._write_run(

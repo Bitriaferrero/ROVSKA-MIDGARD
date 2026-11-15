@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import analyzer, db, report
+from . import analyzer, db, evidence_pack, report
 from .config import SETTINGS, Settings
 from .models import Host, Port, SEV_WEIGHT, counts_by_severity, risk_meta
 from .runner import get_runner
@@ -226,10 +226,12 @@ def run_scan(
                 pass
 
     runner = get_runner(settings)
+    workdir = runner.workdir(operation_id)
     hosts_map: dict[str, Host] = {}
     tool_findings = []
     tool_good: list[str] = []
     tool_summary: list[dict] = []
+    commands: list[tuple[str, list[str]]] = []
     proxmox: dict = {
         "cluster": "",
         "nodes_count": "",
@@ -275,7 +277,7 @@ def run_scan(
             ctx = ToolContext(
                 runner=runner,
                 target=target,
-                workdir=runner.workdir(operation_id),
+                workdir=workdir,
                 options=tool_options,
                 log=lambda message, level="info": log(f"{tool_name}: {message}", level),
                 scan_id=scan_id,
@@ -302,6 +304,12 @@ def run_scan(
                 )
                 continue
             duration = time.monotonic() - started_tool
+
+            for argv in [*ctx.commands, *(result.meta.get("commands") or [])]:
+                if argv:
+                    entry = (tool_name, [str(part) for part in argv])
+                    if entry not in commands:
+                        commands.append(entry)
 
             _merge_hosts(hosts_map, result.hosts)
             _apply_snmp_meta(hosts_map, result.meta)
@@ -389,7 +397,24 @@ def run_scan(
         stats["reports"] = paths
         with db.tx() as conn:
             conn.execute("UPDATE scans SET stats_json=? WHERE id=?", (db.json_dumps(stats), scan_id))
-        return report.build(scan_id)
+        data = report.build(scan_id)
+        if options.get("evidence"):
+            try:
+                pack_dir = evidence_pack.build(
+                    scan_id=scan_id,
+                    target=target,
+                    profile=profile,
+                    report_data=data,
+                    raw_dir=workdir,
+                    commands=commands,
+                )
+                stats["evidence"] = str(pack_dir)
+                with db.tx() as conn:
+                    conn.execute("UPDATE scans SET stats_json=? WHERE id=?", (db.json_dumps(stats), scan_id))
+                log(f"Evidencia verificable: {pack_dir}", "ok")
+            except Exception as exc:  # noqa: BLE001 - no romper el escaneo por la evidencia
+                log(f"evidencia no generada: {exc}", "warn")
+        return data
 
     except Exception as exc:  # noqa: BLE001
         cancelled = bool(cancel_event is not None and cancel_event.is_set())

@@ -279,6 +279,11 @@ def _midgard_events() -> list[dict]:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        # Los paquetes de evidencia de ROVSKA duplican un escaneo que ya está
+        # en la base de datos y no aportan hallazgos al contexto. Se ven en la
+        # pestaña Evidencias, pero no deben convertirse en el "último escaneo".
+        if str(manifest.get("tool") or "MIDGARD").upper() == "ROVSKA":
+            continue
         hosts: list[dict] = []
         hosts_path = path / "hosts.json"
         if hosts_path.is_file():

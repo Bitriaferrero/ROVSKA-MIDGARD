@@ -40,6 +40,7 @@ class ToolContext:
     settings: Settings | None = None
     hosts: list[Host] = field(default_factory=list)
     cancel_event: threading.Event | None = None
+    commands: list[list[str]] = field(default_factory=list)
 
     def run(
         self,
@@ -49,6 +50,7 @@ class ToolContext:
         input_text: str | None = None,
     ) -> CommandResult:
         self.log("$ " + " ".join(argv), "cmd")
+        self.commands.append([str(part) for part in argv])
         result = self.runner.run(
             argv,
             timeout=timeout or self.timeout,

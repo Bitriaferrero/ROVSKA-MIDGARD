@@ -617,6 +617,7 @@ def midgard_runs(limit: int = 30) -> list[dict]:
         rows.append(
             {
                 "run_id": path.name,
+                "tool": manifest.get("tool", "MIDGARD"),
                 "target": manifest.get("target", "?"),
                 "profile": manifest.get("profile", "?"),
                 "status": manifest.get("status", "?"),
