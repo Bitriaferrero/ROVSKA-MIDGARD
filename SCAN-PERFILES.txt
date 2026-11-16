@@ -1,0 +1,72 @@
+PANEL, NUEVO ESCANEO Y PERFILES
+================================
+
+No toco nada. Te explico las tres cosas:
+
+1. PANEL
+--------
+Es la vista general de los resultados del contexto actual:
+
+- Resumen general, KPIs, hosts, puertos, hallazgos y riesgo.
+- Lista de IPs, ficha de cada host, Proxmox, etc.
+
+No lanza nada; solo muestra lo que ya se ha escaneado.
+
+
+2. NUEVO ESCANEO
+----------------
+Es el formulario para lanzar un trabajo:
+
+- Objetivo: IP, hostname o subred (192.168.1.0/24).
+- Perfil: decide qué herramientas se ejecutan.
+- Opciones JSON: ajustes finos (top_ports, nmap_ports, os_detection...).
+- Proxmox: incluir o validar el inventario.
+
+Se ejecuta en segundo plano; puedes seguir el log y el resultado aparece en el panel.
+
+
+3. PERFILES
+-----------
+
+Perfil                 Qué hace                                              Cuándo usarlo
+------                 --------                                              -------------
+Descubrimiento         Solo hosts activos: IP, MAC, fabricante y nombre.     Saber qué hay en la red. Muy rápido.
+                       No escanea puertos.
+
+Rápido                 Top-1000 + puertos habituales, versiones, scripts     El uso normal del día a día.
+                       seguros y sonda HTTP.
+
+Completo               Los 65.535 puertos TCP + versiones.                   Un host concreto; en una /24 puede tardar mucho.
+
+Web                    WhatWeb, Nikto, Nuclei, testssl y ffuf sobre          Auditar páginas y servicios HTTP/HTTPS.
+                       puertos web.
+
+Infraestructura        SSH, SMB, SNMP, DNS y servicios de gestión.           Servidores, NAS, routers, Active Directory.
+
+Profundo               Cadena completa: red + web + infraestructura +        Auditoría a fondo de pocos equipos.
+                       exploits públicos.
+
+Ataque controlado      Lo anterior + Hydra/Metasploit.                       Solo con autorización; por defecto va en dry-run.
+
+
+REGLA PRÁCTICA
+--------------
+
+- ¿Solo ver qué hay?                -> Descubrimiento.
+- ¿Auditoría normal?                -> Rápido.
+- ¿Un servidor concreto a fondo?    -> Completo o Profundo.
+- ¿Solo una web?                    -> Web.
+- ¿Solo SMB/SSH/SNMP?               -> Infraestructura.
+
+
+IMPORTANTE
+----------
+
+El objetivo debe ser la subred real:
+
+  192.168.1.0/24   -> Proxmox y sus invitados
+  192.168.88.0/24  -> tu Wi-Fi
+
+Un rango equivocado produce hosts fantasma, 0 puertos y 0 CVE.
+
+Y recuerda: un barrido de subred reinicia el contexto visible; un escaneo de una IP suelta se suma al contexto actual.
