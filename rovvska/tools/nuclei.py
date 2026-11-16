@@ -92,6 +92,7 @@ class NucleiTool(Tool):
                 )
             )
         result.meta["templates"] = len(rows)
+        ctx.info(f"{len(urls)} URL(s) analizadas · {len(rows)} hallazgo(s) de Nuclei")
         return result
 
 

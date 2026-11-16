@@ -20,7 +20,7 @@ Docker; el host solo ejecuta el servidor web y la CLI.
 | --- | --- |
 | Backend (Python stdlib) | Operativo |
 | CLI (`init`, `doctor`, `scan`, `operation`, `orchestrate`, `serve`, `mcp`) | Operativo |
-| Panel web (8 vistas, SSE, ATT&CK, kill chain, comparativa) | Operativo |
+| Panel web (11 vistas, SSE, ATT&CK, kill chain, comparativa) | Operativo |
 | Informes JSON / XML / HTML / PDF / SARIF / CSV | Operativo |
 | Importación de informes JSON/XML | Operativa |
 | Adaptadores de herramientas | 16 |
@@ -172,8 +172,8 @@ escaneo deja una carpeta `evidence/rovska-<scan_id>/` con:
   SHA-256 + tamaño de cada artefacto.
 
 No se lanza un segundo nmap: la evidencia reutiliza el directorio de trabajo del
-escaneo. El tipo **Inventario MIDGARD** del Panel sigue disponible para obtener
-solo nmap + evidencia con perfiles cerrados.
+escaneo. Es el único flujo de inventario y auditoría: objetivo, perfil y casilla
+de evidencia en el **Panel**.
 
 ### Perfiles
 
@@ -195,11 +195,13 @@ Una sola página, sin dependencias, con la estética de `AUDITORIA_PLUS/OVERSEER
 
 - **Panel**: riesgo global, KPIs, severidad, servicios/puertos más vistos,
   evolución entre escaneos, hosts con más riesgo y hallazgos filtrables. Incluye
-  **Nuevo trabajo** con un único objetivo y selector de tipo: **Auditoría
-  ROVSKA** (análisis completo) o **Inventario MIDGARD** (solo nmap). El paquete
-  de evidencia se genera con el mismo escaneo.
+  **Nuevo trabajo** con un único objetivo, un perfil y la casilla de paquete de
+  evidencia. Siempre es una auditoría ROVSKA con la cadena completa; la
+  evidencia se genera con el mismo escaneo.
 - **Operaciones**: formulario para lanzar herramientas sueltas, historial y log
-  en vivo por SSE. El escaneo de red se lanza desde **Panel**.
+  en vivo por SSE. El escaneo de red se lanza desde **Panel**. Si no se indican
+  `ports`, se usan los del último escaneo del host (conservando el servicio) o
+  se sondean los habituales; el dry-run se limita a mostrar el comando.
 - **Tareas**: todo lo que corre en segundo plano (escaneos, herramientas e
   importaciones) con objetivo, estado, duración, último paso, log y botón de
   cancelación. Se refresca cada 5 segundos y el contador de la barra superior
@@ -211,9 +213,10 @@ Una sola página, sin dependencias, con la estética de `AUDITORIA_PLUS/OVERSEER
   cerrados y cambios de severidad), delta de riesgo y técnicas ATT&CK.
 - **Informes**: listado, tamaño, descarga, regeneración del último escaneo e
   importación de informes JSON/XML externos.
-- **Evidencias**: visor de solo lectura de los paquetes en `evidence/`, con
-  origen ROVSKA/MIDGARD, objetivo, perfil, hosts, artefactos y manifesto. No
-  tiene formulario propio: los trabajos se lanzan desde **Panel**.
+- **Evidencias**: visor de solo lectura de los paquetes en `evidence/`
+  (`/api/evidence/runs`), con origen, objetivo, perfil, hosts, artefactos y
+  manifiesto. Muestra también paquetes históricos. No tiene formulario propio:
+  los trabajos se lanzan desde **Panel**.
 - **Ajustes**: runner, seguridad, rutas, comprobación de alcance y catálogo de
   herramientas. Incluye **Tema de color** con ocho plantillas (Actual,
   Matrix, Nord, Dracula, Solarized Light, Gruvbox, Tokyo Night y Catppuccin);

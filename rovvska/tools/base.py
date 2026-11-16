@@ -51,6 +51,13 @@ class ToolContext:
     ) -> CommandResult:
         self.log("$ " + " ".join(argv), "cmd")
         self.commands.append([str(part) for part in argv])
+        if self.options.get("execute") is False:
+            self.log("dry-run: comando no ejecutado", "warn")
+            return CommandResult(
+                argv=[str(part) for part in argv],
+                returncode=0,
+                stderr="dry-run: comando no ejecutado",
+            )
         result = self.runner.run(
             argv,
             timeout=timeout or self.timeout,

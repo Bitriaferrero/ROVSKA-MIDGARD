@@ -1,13 +1,11 @@
-# ROVSKA-MIDGARD
+# ROVSKA
 
 Un solo proyecto y **un solo panel web** para auditar y documentar redes, sin IA
-en tiempo de ejecución. Dentro conviven tres motores que antes eran programas
-sueltos:
+en tiempo de ejecución. Dentro conviven dos motores:
 
 | Motor | Qué hace | Dónde se usa |
 |---|---|---|
-| **ROVSKA** | Auditoría ofensiva/defensiva, MITRE ATT&CK, PTES, OSSTMM, OWASP, CWE, informes | Pestañas del panel |
-| **MIDGARD** | Inventario determinista con perfiles nmap y evidencias verificables | Tipo de trabajo en el **Panel**; visor en **Evidencias** |
+| **ROVSKA** | Auditoría ofensiva/defensiva, inventario, MITRE ATT&CK, PTES, OSSTMM, OWASP, CWE, informes y evidencia verificable | Pestañas del panel |
 | **NETMAP** | Mapa de red por ARP + fingerprint, inventario visual | Pestaña **Netmap** |
 | **LibreNMS** | Inventario SNMP, histórico y topología L2 cuando hay SNMP | Servicio Docker enlazado |
 
@@ -16,39 +14,40 @@ sueltos:
 | Servicio | URL |
 |---|---|
 | Panel unificado | `http://192.168.88.252:8780/` |
-| Evidencias (antes MIDGARD) | `http://192.168.88.252:8780/#midgard` |
+| Evidencias | `http://192.168.88.252:8780/#evidence` |
 | Netmap | `http://192.168.88.252:8780/#netmap` |
 | LibreNMS | `http://192.168.88.252:8780/#librenms` (servicio real en `:8000`) |
 | Por Tailscale | igual, con `100.88.33.77` |
 
 Credenciales de LibreNMS en `deploy/librenms/ACCESO.txt` (permisos `600`).
 
-Las vistas internas usan hash (`#midgard`, `#netmap`, `#librenms`). Las URLs antiguas `/midgard.html` y `/netmap.html` redirigen a la vista correspondiente del SPA.
+Las vistas internas usan hash (`#evidence`, `#netmap`, `#librenms`). Las URLs
+antiguas `/midgard.html` y `/netmap.html` redirigen a la vista correspondiente
+del SPA.
 
 ## Tareas, informes y detección de SO
 
-- **Tareas** muestra también los trabajos de **MIDGARD** y **NETMAP** mientras
-  están en curso, con su último paso y el log en vivo.
+- **Tareas** muestra también los trabajos de **NETMAP** mientras están en
+  curso, con su último paso y el log en vivo.
 - Si el panel se reinicia con un trabajo en marcha, la salida del proceso se
   escribe directamente en su log: al terminar, el estado final se recupera del
-  log o de la evidencia MIDGARD. Un proceso desaparecido pasa a
-  **Interrumpido** en vez de quedarse «activo» para siempre.
+  log. Un proceso desaparecido pasa a **Interrumpido** en vez de quedarse
+  «activo» para siempre.
 - **Cancelar** en una tarea ROVSKA detiene de verdad la herramienta: termina el
   `docker exec` y mata el proceso dentro del contenedor (no deja nmap huérfano).
-- **Cancelar** también funciona con **MIDGARD** y **NETMAP**: termina el grupo
-  de proceso y, en MIDGARD, el contenedor efímero. La evidencia parcial queda
-  con estado `cancelled` (nunca `ok`). El botón aparece en la fila de Tareas y
-  en la franja superior cuando hay una sola tarea activa.
+- **Cancelar** también funciona con **NETMAP**: termina el grupo de proceso. El
+  botón aparece en la fila de Tareas y en la franja superior cuando hay una sola
+  tarea activa.
 - **Operaciones** reúne el formulario para lanzar herramientas y su catálogo
   completo con la disponibilidad de cada binario. En **Panel** solo queda un
-  resumen con enlace al catálogo.
-- **Nuevo trabajo** en **Panel** pide el objetivo una sola vez y ofrece dos
-  tipos: **Auditoría ROVSKA** (cadena completa de herramientas, hallazgos e
-  informes) o **Inventario MIDGARD** (solo nmap con perfil cerrado). En ambos
-  casos el paquete de evidencia se genera con el mismo escaneo: no hay un
-  segundo nmap. La pestaña **Evidencias** (antes MIDGARD) es un visor de solo
-  lectura con los paquetes de ambos motores. El detalle muestra el origen
-  (`ROVSKA` o `MIDGARD`), el perfil, los hosts y los artefactos con sus hashes.
+  resumen con enlace al catálogo. Si no indicas `ports`, se reutilizan los
+  puertos del último escaneo que vio la IP (con su servicio) o, si no hay
+  inventario, se sondean los habituales; el dry-run no sondea ni ejecuta.
+- **Nuevo trabajo** en **Panel** pide solo el objetivo, el perfil y el paquete
+  de evidencia: siempre es una **Auditoría ROVSKA** con la cadena completa de
+  herramientas, hallazgos e informes. La evidencia se genera con el mismo
+  escaneo: no hay un segundo nmap. La pestaña **Evidencias** es un visor de
+  solo lectura de los paquetes de `evidence/`.
 - La evidencia de ROVSKA se guarda en `evidence/rovska-<scan_id>/` con
   `command.txt`, XML crudo de nmap, `hosts.json`, `hosts.csv`, `findings.json`,
   `report.html`, `summary.md` y `manifest.json` con SHA-256 por artefacto. El
@@ -89,13 +88,11 @@ Las vistas internas usan hash (`#midgard`, `#netmap`, `#librenms`). Las URLs ant
   empezar de cero. Los informes importados en `reports/imports/`, las
   anotaciones y el registro de eventos/operaciones se conservan. No se permite
   mientras haya un escaneo activo.
-- La lista de IPs unifica los escaneos de **ROVSKA** y la evidencia de
-  **MIDGARD**. Un **barrido de subred** (ROVSKA o MIDGARD) abre un contexto
-  nuevo: la lista se limpia en cuanto arranca y se rellena al terminar. Un
-  **escaneo de una IP suelta** se suma al contexto vigente. No se borra nada:
-  escaneos, informes, evidencias, anotaciones e historial se conservan.
-- Los hosts que solo ha visto MIDGARD aparecen con su SO y tipo, pero sin
-  hallazgos de ROVSKA (riesgo 0) hasta que un escaneo ROVSKA los analice.
+- La lista de IPs la alimentan los escaneos de **ROVSKA**. Un **barrido de
+  subred** abre un contexto nuevo: la lista se limpia en cuanto arranca y se
+  rellena al terminar. Un **escaneo de una IP suelta** se suma al contexto
+  vigente. No se borra nada: escaneos, informes, evidencias, anotaciones e
+  historial se conservan.
 - `nmap` reutiliza los hosts que ya ha descubierto `arp-scan` en la misma
   ejecución. Así un barrido de `/24` no lanza `-Pn`, versión y SO contra los
   256 hosts: solo contra los activos, y el escaneo termina dentro del tiempo
@@ -173,17 +170,14 @@ setsid nohup ./run.sh serve >> /tmp/opencode/rovska-serve.log 2>&1 < /dev/null &
 ```text
 ROVSKA-MIDGARD/
 ├── rovvska/            núcleo y panel (ROVSKA) + integraciones.py
-├── midgard/            motor MIDGARD (paquete Python)
-├── profiles/           perfiles nmap de MIDGARD
 ├── netmap/             netmap.py, mapgen.py, map/ y su documentación
 ├── web/                SPA: index.html, app.js, styles.css
 ├── data/               base de datos, informes, evidencias y trabajo
-├── evidence/           evidencias de ROVSKA y MIDGARD
+├── evidence/           paquetes de evidencia verificables
 ├── tests/              tests de ROVSKA
-├── midgard_tests/      tests de MIDGARD
 ├── docker/kali/        imagen rovvska/kali-tools
 ├── deploy/librenms/    stack LibreNMS (compose, secretos, db, datos)
-├── docs/               documentación (ROVSKA.md, MIDGARD.md, assets)
+├── docs/               documentación (ROVSKA.md, assets)
 ├── _legacy/            material antiguo conservado para revisión
 ├── run.sh              lanzador único
 ├── Makefile            atajos
@@ -193,9 +187,8 @@ ROVSKA-MIDGARD/
 ## Comandos útiles
 
 ```bash
-./run.sh midgard scan 192.168.88.0/24 -p quick -y
+./run.sh scan 192.168.88.0/24 quick
 python3 -m rovvska scan 192.168.1.0/24 --profile quick --evidence
-./run.sh midgard ls
 ./run.sh netmap wlan0
 ./run.sh librenms-status
 ./run.sh test
@@ -206,7 +199,6 @@ python3 -m rovvska scan 192.168.1.0/24 --profile quick --evidence
 
 - `LEEME.txt` — arranque desde cero y material para diagramas.
 - `docs/ROVSKA.md` — documentación original de ROVSKA.
-- `docs/MIDGARD.md` — documentación original de MIDGARD.
 - `netmap/README.md` y `netmap/LEEME.txt` — detalle de NETMAP/LibreNMS.
 
 ## Seguridad
@@ -216,6 +208,6 @@ python3 -m rovvska scan 192.168.1.0/24 --profile quick --evidence
 - Secretos en `.env`, `deploy/librenms/.env`, `deploy/librenms/librenms.env`,
   `data/proxmox.json` y `ACCESO.txt`, todos con permisos `600`.
 - El token de Proxmox es de solo lectura y se usa únicamente en el servidor.
-- Auditorías solo con autorización. MIDGARD bloquea objetivos públicos salvo
-  `MIDGARD_ALLOW_PUBLIC=1` y `--authorized`.
+- Auditorías solo con autorización. ROVSKA bloquea objetivos públicos salvo
+  `ROVSKA_ALLOW_PUBLIC=1` y confirmación explícita.
 - Sin IA, sin telemetría y sin envío de datos a la nube.

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests de la lista unificada de IPs (ROVSKA + MIDGARD).
+"""Tests de la lista unificada de IPs.
 
 Regla que se comprueba:
   - un barrido de subred abre un contexto nuevo y limpia la lista;
   - un escaneo de una IP suelta se suma al contexto vigente;
   - un barrido en curso limpia la lista desde el primer momento;
-  - la evidencia de MIDGARD alimenta la misma lista que ROVSKA.
+  - los paquetes de ``evidence/`` no sustituyen al escaneo real: son solo
+    material de consulta del visor.
 """
 
 from __future__ import annotations
@@ -149,7 +150,7 @@ class PayloadContextTests(unittest.TestCase):
         self.assertEqual(payload["global"]["target"], "192.168.88.0/24")
 
 
-class MidgardPayloadTests(unittest.TestCase):
+class EvidenceIsNotScanContextTests(unittest.TestCase):
     def setUp(self) -> None:
         _reset()
         self.evidence = Path(tempfile.mkdtemp(prefix="rovska-evidence-"))
@@ -160,7 +161,6 @@ class MidgardPayloadTests(unittest.TestCase):
         name: str,
         target: str,
         hosts: list[dict],
-        status: str = "ok",
         tool: str = "MIDGARD",
     ) -> None:
         run = self.evidence / name
@@ -169,7 +169,7 @@ class MidgardPayloadTests(unittest.TestCase):
             "tool": tool,
             "target": target,
             "profile": "full",
-            "status": status,
+            "status": "ok",
             "created_at": "2026-02-01T10:10:00+01:00",
         }
         (run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -177,72 +177,19 @@ class MidgardPayloadTests(unittest.TestCase):
             json.dumps({"meta": manifest, "hosts": hosts}), encoding="utf-8"
         )
 
-    def _payload(self, jobs: list[dict] | None = None) -> dict:
+    def _payload(self) -> dict:
         with mock.patch.object(api.JOBS, "list", return_value=[]), mock.patch.object(
-            api.integrations, "list_jobs", return_value=jobs or []
+            api.integrations, "list_jobs", return_value=[]
         ), mock.patch.object(api.integrations, "EVIDENCE_DIR", self.evidence):
             return api.build_payload()
 
-    def test_midgard_sweep_feeds_the_panel_and_replaces_rovska(self) -> None:
-        _add_scan("scan_old", "10.0.0.0/24", "2026-01-01 10:00:00")
-        _add_host("scan_old", "10.0.0.5", "Debian 12")
-        self._write_run(
-            "20260201-100000-full-192_168_88_0_24",
-            "192.168.88.0/24",
-            [
-                {
-                    "ip": "192.168.88.40",
-                    "mac": "BC:24:11:AA:BB:CC",
-                    "vendor": "",
-                    "hostnames": ["web.lan"],
-                    "os": {
-                        "name": "Ubuntu",
-                        "version": "22.04",
-                        "device": "Host",
-                        "confidence": "alta",
-                        "score": 97,
-                        "sources": ["banner SSH"],
-                    },
-                    "ports": [
-                        {
-                            "port": 22,
-                            "proto": "tcp",
-                            "state": "open",
-                            "service": "ssh",
-                            "product": "OpenSSH",
-                            "version": "8.9p1",
-                            "extrainfo": "Ubuntu-3ubuntu0.1",
-                        },
-                        {
-                            "port": 9999,
-                            "proto": "tcp",
-                            "state": "filtered",
-                            "service": "desconocido",
-                        },
-                    ],
-                }
-            ],
-        )
-
-        payload = self._payload()
-        ips = {host["ip"] for host in payload["hosts"]}
-        self.assertEqual(ips, {"192.168.88.40"})
-        host = payload["hosts"][0]
-        self.assertEqual(host["type"], "Guest Proxmox (LXC/VM)")
-        self.assertEqual(host["os"], "Ubuntu 22.04")
-        self.assertEqual(len(host["ports"]), 1)
-        self.assertEqual(host["ports"][0]["port"], 22)
-        self.assertEqual(payload["global"]["source"], "midgard")
-        self.assertEqual(payload["global"]["target"], "192.168.88.0/24")
-
-    def test_rovska_package_is_not_used_as_scan_context(self) -> None:
+    def test_legacy_evidence_does_not_replace_the_current_scan(self) -> None:
         _add_scan("scan_real", "192.168.1.0/24", "2026-02-01 09:00:00")
         _add_host("scan_real", "192.168.1.10", "Ubuntu 22.04")
         self._write_run(
-            "rovska-scan_real",
-            "192.168.1.0/24",
-            [{"ip": "192.168.1.10", "os": {"name": "Ubuntu"}, "ports": []}],
-            tool="ROVSKA",
+            "20260201-100000-full-192_168_88_0_24",
+            "192.168.88.0/24",
+            [{"ip": "192.168.88.40", "os": {"name": "Debian"}, "ports": []}],
         )
 
         payload = self._payload()
@@ -251,44 +198,20 @@ class MidgardPayloadTests(unittest.TestCase):
         self.assertEqual(payload["global"]["source"], "rovska")
         self.assertEqual({host["ip"] for host in payload["hosts"]}, {"192.168.1.10"})
 
-    def test_single_ip_scan_after_midgard_sweep_is_merged(self) -> None:
+    def test_evidence_package_does_not_add_hosts_to_the_context(self) -> None:
+        _add_scan("scan_real", "192.168.1.0/24", "2026-02-01 09:00:00")
+        _add_host("scan_real", "192.168.1.10", "Ubuntu 22.04")
         self._write_run(
-            "20260201-100000-full-192_168_88_0_24",
-            "192.168.88.0/24",
-            [
-                {
-                    "ip": "192.168.88.40",
-                    "os": {"name": "Debian", "version": "12", "device": "Host"},
-                    "ports": [],
-                }
-            ],
+            "rovska-scan_real",
+            "192.168.1.0/24",
+            [{"ip": "192.168.1.10", "os": "Ubuntu", "ports": []}],
+            tool="ROVSKA",
         )
-        _add_scan("scan_late", "192.168.88.254", "2026-02-01 10:20:00", profile="quick")
-        _add_host("scan_late", "192.168.88.254", "Windows 11")
 
         payload = self._payload()
-        ips = {host["ip"] for host in payload["hosts"]}
-        self.assertEqual(ips, {"192.168.88.40", "192.168.88.254"})
 
-    def test_running_midgard_sweep_clears_the_list_immediately(self) -> None:
-        _add_scan("scan_old", "10.0.0.0/24", "2026-01-01 10:00:00")
-        _add_host("scan_old", "10.0.0.5", "Debian 12")
-        jobs = [
-            {
-                "id": "midgard-running",
-                "kind": "midgard",
-                "label": "full · 192.168.88.0/24",
-                "target": "192.168.88.0/24",
-                "status": "running",
-                "live": True,
-                "started_at": "2026-02-01 11:00:00",
-            }
-        ]
-
-        payload = self._payload(jobs)
-        self.assertEqual(payload["hosts"], [])
-        self.assertTrue(payload["global"]["active_sweep"])
-        self.assertEqual(payload["global"]["source"], "midgard")
+        self.assertEqual(len(payload["hosts"]), 1)
+        self.assertEqual(payload["hosts"][0]["ip"], "192.168.1.10")
 
 
 if __name__ == "__main__":

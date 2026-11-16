@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Integración de MIDGARD y NETMAP dentro del panel ROVSKA.
+"""Trabajos en segundo plano y paquetes de evidencia.
 
-Expone trabajos en segundo plano (sin IA en runtime) y lectura de resultados:
+Expone dos cosas al panel:
 
-  - MIDGARD: lanza ``python3 -m midgard scan`` y guarda log/estado.
-  - NETMAP:  lanza ``python3 netmap/netmap.py`` y lee ``netmap/map/scan.json``.
+  - NETMAP: lanza ``python3 netmap/netmap.py`` y lee ``netmap/map/scan.json``.
+  - EVIDENCIAS: lee los paquetes autocontenidos de ``evidence/``.
 
-Todo se ejecuta en local, con las mismas reglas de alcance de MIDGARD.
+Todo se ejecuta en local. Los paquetes de evidencia se consultan en modo
+lectura: el visor no ejecuta nada ni modifica sus ficheros.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -29,7 +29,6 @@ from pathlib import Path
 from .config import SETTINGS
 
 ROOT = Path(SETTINGS.base_dir)
-PROFILES_DIR = ROOT / "profiles"
 EVIDENCE_DIR = ROOT / "evidence"
 NETMAP_DIR = ROOT / "netmap"
 NETMAP_MAP = NETMAP_DIR / "map"
@@ -39,8 +38,6 @@ _LOCK = threading.Lock()
 _JOBS: dict[str, dict] = {}
 _MAX_LOG = 2000
 
-_SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.:/\-]{1,100}$")
-_SAFE_PROFILE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 _SAFE_IFACE = re.compile(r"^[A-Za-z0-9_.:\-]{1,32}$")
 
 
@@ -192,7 +189,7 @@ def _spawn(kind: str, label: str, argv: list[str], cwd: Path, target: str = "") 
     return _public_job(job)
 
 
-def _pid_alive(pid: int, kind: str) -> bool:
+def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     try:
@@ -205,8 +202,7 @@ def _pid_alive(pid: int, kind: str) -> bool:
         )
     except OSError:
         return False
-    needle = "netmap" if kind == "netmap" else "midgard"
-    return needle in cmdline
+    return "netmap" in cmdline
 
 
 def _log_file_tail(job_id: str, limit: int = 500) -> list[str]:
@@ -228,17 +224,6 @@ def _log_finished_at(job_id: str) -> str:
         return ""
 
 
-def _iso_to_local(value: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    try:
-        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return stamp.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return text
-
-
 def _reconcile_from_log(data: dict) -> None:
     """Deduce el estado final de un trabajo huérfano a partir de su log.
 
@@ -254,12 +239,9 @@ def _reconcile_from_log(data: dict) -> None:
     if not lines:
         return
     tail = lines[-8:]
-    joined = "\n".join(tail)
     status = ""
     exit_code = 0
-    if "manifiesto:" in joined and "[ok]" in joined:
-        status = "ok"  # MIDGARD terminó y guardó su evidencia
-    elif "terminó con estado timeout" in joined:
+    if "terminó con estado timeout" in "\n".join(tail):
         status = "timeout"
         exit_code = 1
     elif any(line.startswith("OK:") for line in tail) and not any(
@@ -278,54 +260,18 @@ def _reconcile_from_log(data: dict) -> None:
         data["error"] = f"estado final {status} según el log"
 
 
-def _reconcile_from_evidence(data: dict) -> None:
-    """Cruza un trabajo MIDGARD huérfano con la evidencia ya escrita."""
-    if str(data.get("kind") or "") != "midgard":
-        return
-    started = str(data.get("started_at") or "")
-    try:
-        prefix = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").strftime("%Y%m%d-%H%M%S")
-    except ValueError:
-        return
-    target = str(data.get("target") or "")
-    if not EVIDENCE_DIR.is_dir():
-        return
-    for path in sorted(EVIDENCE_DIR.iterdir(), reverse=True):
-        if not path.is_dir() or not path.name.startswith(prefix):
-            continue
-        manifest_path = path / "manifest.json"
-        if not manifest_path.is_file():
-            continue
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if target and str(manifest.get("target") or "") not in {"", target}:
-            continue
-        status = str(manifest.get("status") or "").lower() or "ok"
-        data["status"] = status
-        data["exit_code"] = 0 if status == "ok" else 1
-        data["finished_at"] = _iso_to_local(str(manifest.get("created_at") or ""))
-        if status != "ok" and not data.get("error"):
-            data["error"] = f"estado final {status} según la evidencia"
-        return
-
-
 def _adopt_persisted(data: dict) -> dict:
     """Marca como vivo un trabajo que sigue ejecutándose tras reiniciar el panel."""
-    kind = str(data.get("kind") or "")
     pid = int(data.get("pid") or 0)
     status = str(data.get("status") or "").lower()
-    live = status in {"running", "queued"} and _pid_alive(pid, kind)
+    live = status in {"running", "queued"} and _pid_alive(pid)
     data["live"] = live
     if live:
         data["status"] = "running"
     elif status in {"running", "queued"}:
-        # El proceso ya no existe: recupera el final real del log o de la
-        # evidencia en vez de dejar el trabajo como activo de por vida.
+        # El proceso ya no existe: recupera el final real del log en vez de
+        # dejar el trabajo como activo de por vida.
         _reconcile_from_log(data)
-        if str(data.get("status") or "").lower() in {"running", "queued"}:
-            _reconcile_from_evidence(data)
         if str(data.get("status") or "").lower() in {"running", "queued"}:
             data["status"] = "interrupted"
             if not data.get("error"):
@@ -336,93 +282,8 @@ def _adopt_persisted(data: dict) -> dict:
     return data
 
 
-def _kill_midgard_container(started_at: str) -> None:
-    """Mata el contenedor efímero de una auditoría MIDGARD en curso."""
-    text = str(started_at or "").strip()
-    try:
-        prefix = datetime.strptime(text, "%Y-%m-%d %H:%M:%S").strftime("%Y%m%d-%H%M%S")
-    except ValueError:
-        return
-    if not shutil.which("docker"):
-        return
-    try:
-        listed = subprocess.run(  # noqa: S603 - argv sin shell
-            ["docker", "ps", "--filter", f"name=midgard-{prefix}", "--format", "{{.Names}}"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return
-    for name in (listed.stdout or "").split():
-        if not name.startswith("midgard-"):
-            continue
-        try:
-            subprocess.run(  # noqa: S603 - nombre validado
-                ["docker", "kill", name],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-
-
-def _mark_midgard_evidence_cancelled(job: dict) -> None:
-    """Deja la evidencia parcial de un MIDGARD cancelado como ``cancelled``.
-
-    Si el proceso murió antes de escribir ``manifest.json``, la ejecución
-    quedaría invisible o como estado desconocido. Se escribe un manifiesto
-    mínimo para que la vista MIDGARD muestre la cancelación y nunca la dé por
-    buena. Un manifiesto ya escrito por una ejecución terminada no se toca.
-    """
-    if str(job.get("kind") or "") != "midgard":
-        return
-    started = str(job.get("started_at") or "").strip()
-    try:
-        prefix = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").strftime("%Y%m%d-%H%M%S")
-    except ValueError:
-        return
-    if not EVIDENCE_DIR.is_dir():
-        return
-    target = str(job.get("target") or "")
-    label = str(job.get("label") or "")
-    profile = label.split("·", 1)[0].strip() if "·" in label else ""
-    target_slug = re.sub(r"[^0-9A-Za-z]+", "_", target).strip("_")
-    for path in sorted(EVIDENCE_DIR.iterdir(), reverse=True):
-        if not path.is_dir() or not path.name.startswith(prefix):
-            continue
-        if target_slug and target_slug not in path.name:
-            continue
-        if (path / "manifest.json").is_file():
-            continue
-        manifest = {
-            "tool": "MIDGARD",
-            "run_id": path.name,
-            "target": target or "?",
-            "profile": profile or "?",
-            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "finished_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "status": "cancelled",
-            "returncode": 130,
-            "timed_out": False,
-            "error": "cancelado por el usuario",
-            "ai_runtime": False,
-            "telemetry": False,
-        }
-        try:
-            (path / "manifest.json").write_text(
-                json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-        except OSError:
-            pass
-        return
-
-
-def _terminate(pid: int, kind: str, started_at: str = "") -> None:
-    """Detiene el grupo de proceso del trabajo y, en MIDGARD, su contenedor."""
-    if kind == "midgard":
-        _kill_midgard_container(started_at)
+def _terminate(pid: int) -> None:
+    """Detiene el grupo de proceso del trabajo y espera a que termine."""
     if pid <= 0:
         return
     try:
@@ -438,7 +299,7 @@ def _terminate(pid: int, kind: str, started_at: str = "") -> None:
         return
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if not _pid_alive(pid, kind):
+        if not _pid_alive(pid):
             return
         time.sleep(0.2)
     try:
@@ -451,7 +312,7 @@ def _terminate(pid: int, kind: str, started_at: str = "") -> None:
 
 
 def cancel_job(job_id: str) -> dict | None:
-    """Cancela un trabajo MIDGARD/NETMAP en curso (memoria o persistido)."""
+    """Cancela un trabajo NETMAP en curso (memoria o persistido)."""
     job = _JOBS.get(job_id)
     if job is not None:
         with _LOCK:
@@ -459,8 +320,7 @@ def cancel_job(job_id: str) -> dict | None:
                 return _public_job(job, live=False)
             job["cancel_requested"] = True
             job["status"] = "cancelling"
-        _terminate(int(job.get("pid") or 0), str(job.get("kind") or ""), str(job.get("started_at") or ""))
-        _mark_midgard_evidence_cancelled(job)
+        _terminate(int(job.get("pid") or 0))
         with _LOCK:
             job["status"] = "cancelled"
             job["finished_at"] = _now()
@@ -486,12 +346,7 @@ def cancel_job(job_id: str) -> dict | None:
     }:
         return data
     if data.get("live"):
-        _terminate(
-            int(data.get("pid") or 0),
-            str(data.get("kind") or ""),
-            str(data.get("started_at") or ""),
-        )
-    _mark_midgard_evidence_cancelled(data)
+        _terminate(int(data.get("pid") or 0))
     data["status"] = "cancelled"
     data["finished_at"] = _now()
     data["exit_code"] = 130
@@ -549,49 +404,6 @@ def list_jobs(kind: str | None = None) -> list[dict]:
     return result[:50]
 
 
-def profiles() -> list[dict]:
-    rows = []
-    if PROFILES_DIR.is_dir():
-        for path in sorted(PROFILES_DIR.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            rows.append(
-                {
-                    "id": data.get("id", path.stem),
-                    "label": data.get("label", path.stem),
-                    "description": data.get("description", ""),
-                }
-            )
-    rows.sort(key=lambda row: (row["id"] != "discovery", row["id"] != "quick", row["id"]))
-    return rows
-
-
-def start_midgard(target: str, profile: str, authorized: bool) -> dict:
-    target = (target or "").strip()
-    profile = (profile or "quick").strip()
-    if not _SAFE_TARGET.match(target):
-        raise ValueError("objetivo no válido")
-    if not _SAFE_PROFILE.match(profile):
-        raise ValueError("perfil no válido")
-    if profile not in {row["id"] for row in profiles()}:
-        raise ValueError("perfil desconocido")
-    argv = [
-        sys.executable,
-        "-m",
-        "midgard",
-        "scan",
-        target,
-        "--profile",
-        profile,
-        "-y",
-    ]
-    if authorized:
-        argv.append("--authorized")
-    return _spawn("midgard", f"{profile} · {target}", argv, ROOT, target=target)
-
-
 def start_netmap(iface: str) -> dict:
     iface = (iface or "wlan0").strip()
     if not _SAFE_IFACE.match(iface):
@@ -600,7 +412,12 @@ def start_netmap(iface: str) -> dict:
     return _spawn("netmap", f"barrido · {iface}", argv, ROOT, target=iface)
 
 
-def midgard_runs(limit: int = 30) -> list[dict]:
+def evidence_runs(limit: int = 30) -> list[dict]:
+    """Lista los paquetes de ``evidence/`` en modo lectura.
+
+    Sirve tanto para los paquetes actuales de ROVSKA como para el material
+    histórico que ya esté en disco: el visor solo lee ``manifest.json``.
+    """
     rows = []
     if not EVIDENCE_DIR.is_dir():
         return rows
@@ -617,7 +434,7 @@ def midgard_runs(limit: int = 30) -> list[dict]:
         rows.append(
             {
                 "run_id": path.name,
-                "tool": manifest.get("tool", "MIDGARD"),
+                "tool": manifest.get("tool", "DESCONOCIDO"),
                 "target": manifest.get("target", "?"),
                 "profile": manifest.get("profile", "?"),
                 "status": manifest.get("status", "?"),
@@ -630,7 +447,7 @@ def midgard_runs(limit: int = 30) -> list[dict]:
     return rows
 
 
-def midgard_run(run_id: str) -> dict:
+def evidence_run(run_id: str) -> dict:
     safe = Path(run_id).name
     if safe != run_id or not safe:
         raise ValueError("run_id no válido")
@@ -638,8 +455,12 @@ def midgard_run(run_id: str) -> dict:
     if not path.is_dir():
         raise FileNotFoundError("ejecución no encontrada")
     manifest = {}
-    if (path / "manifest.json").is_file():
-        manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    manifest_path = path / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            manifest = {}
     artifacts = sorted(
         [
             {"name": item.name, "bytes": item.stat().st_size}
@@ -679,20 +500,3 @@ def netmap_data() -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"hosts": [], "ssid": None, "generated": None, "notes": "datos ilegibles"}
-
-
-def overview() -> dict:
-    data = netmap_data()
-    return {
-        "midgard": {
-            "profiles": profiles(),
-            "runs": midgard_runs(10),
-            "jobs": list_jobs("midgard")[:10],
-        },
-        "netmap": {
-            "generated": data.get("generated"),
-            "ssid": data.get("ssid"),
-            "hosts": len(data.get("hosts") or []),
-            "jobs": list_jobs("netmap")[:10],
-        },
-    }

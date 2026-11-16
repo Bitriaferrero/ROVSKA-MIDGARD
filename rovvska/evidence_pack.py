@@ -3,9 +3,8 @@
 """Paquete de evidencia de ROVSKA.
 
 Un escaneo de ROVSKA puede dejar, además de sus informes habituales, una
-carpeta autocontenida y verificable al estilo MIDGARD: XML crudo de nmap,
-hosts en JSON/CSV, informe HTML, resumen y un ``manifest.json`` con el SHA-256
-de cada artefacto.
+carpeta autocontenida y verificable: XML crudo de nmap, hosts en JSON/CSV,
+informe HTML, resumen y un ``manifest.json`` con el SHA-256 de cada artefacto.
 
 La evidencia se genera con el **mismo** escaneo, sin lanzar un segundo nmap.
 """

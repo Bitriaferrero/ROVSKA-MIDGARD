@@ -19,6 +19,7 @@ from rovvska.tools.hydra import HydraTool
 from rovvska.tools.metasploit import MetasploitTool
 from rovvska.tools.masscan import MasscanTool
 from rovvska.tools.nmap import NmapTool
+from rovvska.tools.nikto import NiktoTool
 from rovvska.tools.smb import SmbTool
 from rovvska.tools.snmp import SnmpTool
 from rovvska.tools.testssl import TestSslTool
@@ -81,6 +82,44 @@ class SmbTests(unittest.TestCase):
         self.assertIn("Recursos SMB accesibles", titles)
         self.assertIn("Enumeración de usuarios SMB", titles)
         self.assertIn("SMB sin firma obligatoria", titles)
+
+
+class NiktoTests(unittest.TestCase):
+    """La salida real de Nikto es una lista de hosts con `vulnerabilities`."""
+
+    def test_json_list_of_hosts_is_flattened(self) -> None:
+        payload = [
+            {
+                "host": "10.0.0.108",
+                "ip": "10.0.0.108",
+                "port": 80,
+                "server_banner": None,
+                "vulnerabilities": [
+                    {
+                        "id": "013587",
+                        "method": "GET",
+                        "msg": "Suggested security header missing: content-security-policy.",
+                        "url": "/",
+                    },
+                    {
+                        "id": "999986",
+                        "method": "GET",
+                        "msg": "Server outdated and vulnerable to CVE-2021-44228.",
+                        "url": "/app",
+                    },
+                ],
+            }
+        ]
+        runner = FakeRunner(files={"nikto_http___10.0.0.108_80.json": json.dumps(payload)})
+        host = Host(ip="10.0.0.108", ports=[Port(port=80, service="http")])
+
+        result = NiktoTool().run(_ctx(runner, [host]))
+
+        self.assertEqual(len(result.findings), 2)
+        titles = {item.title for item in result.findings}
+        self.assertTrue(any("security header" in title for title in titles))
+        cves = {cve for item in result.findings for cve in item.cves}
+        self.assertIn("CVE-2021-44228", cves)
 
 
 class SnmpTests(unittest.TestCase):

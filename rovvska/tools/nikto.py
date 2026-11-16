@@ -29,9 +29,15 @@ class NiktoTool(Tool):
         if not self.available(ctx.runner):
             return self.missing(ctx)
         result = ToolResult(tool=self.name)
+        scanned = 0
         for host in ctx.hosts:
             for url in http_urls(host)[:8]:
+                scanned += 1
                 self._scan_url(ctx, host.ip, url, result)
+        if not scanned:
+            ctx.warn("sin servicios web que analizar")
+        else:
+            ctx.info(f"{scanned} URL(s) analizadas · {len(result.findings)} hallazgo(s) de Nikto")
         return result
 
     def _scan_url(self, ctx: ToolContext, ip: str, url: str, result: ToolResult) -> None:
@@ -56,12 +62,7 @@ class NiktoTool(Tool):
             if cmd.returncode not in (0, 1):
                 ctx.warn(f"nikto falló para {url}: {cmd.output[-300:]}")
             return
-        entries = data if isinstance(data, list) else data.get("vulnerabilities", [])
-        if isinstance(entries, dict):
-            entries = [entries]
-        for entry in entries or []:
-            if not isinstance(entry, dict):
-                continue
+        for entry in _vulnerabilities(data):
             message = str(entry.get("msg") or entry.get("message") or entry.get("id") or "").strip()
             if not message:
                 continue
@@ -82,6 +83,30 @@ class NiktoTool(Tool):
                     confidence="media",
                 )
             )
+
+
+def _vulnerabilities(data: object) -> list[dict]:
+    """Aplana la salida JSON de Nikto.
+
+    Nikto devuelve una lista de hosts y cada host lleva su propia lista
+    ``vulnerabilities``. También acepta un único objeto para no romper con
+    salidas antiguas o recortadas.
+    """
+    items = data if isinstance(data, list) else [data]
+    entries: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        vulns = item.get("vulnerabilities")
+        if isinstance(vulns, dict):
+            vulns = [vulns]
+        if isinstance(vulns, list):
+            for vuln in vulns:
+                if isinstance(vuln, dict):
+                    entries.append(vuln)
+        elif item.get("msg") or item.get("message"):
+            entries.append(item)
+    return entries
 
 
 def _severity(message: str) -> str:

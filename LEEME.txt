@@ -1,6 +1,6 @@
 ================================================================================
- ROVSKA-MIDGARD - LEEME
- Un proyecto, un panel, tres motores. Sin IA en runtime.
+ ROVSKA - LEEME
+ Un proyecto, un panel, dos motores. Sin IA en runtime.
 ================================================================================
 
 Directorio raiz:  ~/ROVSKA-MIDGARD
@@ -117,8 +117,7 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 1.6 TESTS
 --------------------------------------------------------------------------------
       ./run.sh test
-      # ROVSKA: 104 tests (incluye Proxmox)
-      # MIDGARD: 62 tests
+      # ROVSKA: 118 tests (incluye Proxmox y Netmap)
 
 1.7 PROXMOX (OPCIONAL, API DE SOLO LECTURA)
 --------------------------------------------------------------------------------
@@ -166,21 +165,19 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 ================================================================================
 
   Panel unificado:   http://<host>:8780/  (un solo SPA)
-    - Hash internos: #midgard, #netmap, #librenms
-    - /midgard.html y /netmap.html redirigen al SPA
+    - Hash internos: #evidence, #netmap, #librenms
+    - /midgard.html y /netmap.html redirigen al SPA (#evidence y #netmap)
     - Panel        auditoria ROVSKA (hosts, operaciones, ATT&CK, informes)
     - Operaciones  lanzar herramientas y ver el catalogo disponible
     - Tareas       historial, cancelar tareas activas y "Limpiar completadas"
-    - MIDGARD      perfiles, ejecuciones y evidencias
+    - Evidencias   visor de solo lectura de los paquetes de evidence/
     - Netmap       mapa, inventario y boton de actualizacion
     - LibreNMS     vista embebida del servicio :8000
     - Ajustes      configuracion, alcance y Proxmox (API de solo lectura)
 
   Comandos:
       ./run.sh status
-      ./run.sh midgard scan 192.168.88.0/24 -p quick -y
-      ./run.sh midgard ls
-      ./run.sh midgard show <run_id>
+      ./run.sh scan 192.168.88.0/24 quick
       ./run.sh netmap wlan0
       ./run.sh librenms-status
       ./run.sh librenms-down
@@ -192,7 +189,7 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 
   Datos:
       data/                base ROVSKA, informes, evidencias, trabajo
-      evidence/            evidencias MIDGARD (manifest.json + informe)
+      evidence/            paquetes de evidencia (manifest.json + informe)
       netmap/map/          ultimo barrido y HTML
       deploy/librenms/db/  MariaDB
       deploy/librenms/librenms/  datos de LibreNMS
@@ -215,12 +212,8 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
   [Motor ROVSKA]  rovvska/scanner.py, analyzer.py, report.py, db.py, jobs.py
       - escaneos nmap en el contenedor Kali
       - analisis, ATT&CK/PTES/OSSTMM/OWASP/CWE, informes
+      - paquete de evidencia verificable en evidence/
       - SQLite en data/rovska.db
-
-  [Motor MIDGARD]  midgard/
-      - perfiles JSON en profiles/
-      - nmap en Docker, evidencia en evidence/
-      - sin IA, sin telemetria
 
   [Motor NETMAP]  netmap/netmap.py + netmap/mapgen.py
       - arp-scan dentro de rovska-kali
@@ -240,15 +233,14 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 3.2 FLUJO DEL PANEL
 --------------------------------------------------------------------------------
   Navegador -> api.py -> serve_static() -> web/index.html (SPA)
-  Navegador -> hash #midgard/#netmap/#librenms -> app.js renderiza la vista
+  Navegador -> hash #evidence/#netmap/#librenms -> app.js renderiza la vista
   Navegador -> /api/* -> db.py / scanner.py / report.py / integrations.py
-  POST /api/midgard/run -> integrations.start_midgard()
-      -> subprocess: python3 -m midgard scan ...
-      -> log en data/work/integrations/<job>.log
+  POST /api/scans -> scanner.py -> auditoria ROVSKA + evidencia opcional
   POST /api/netmap/scan -> integrations.start_netmap()
       -> subprocess: python3 netmap/netmap.py --iface ...
   GET /netmap/index.html -> serve_netmap() -> netmap/map/index.html
-  GET /api/midgard/jobs/<id> y /api/netmap/jobs/<id> -> polling del log
+  GET /api/evidence/runs -> integraciones: manifiestos de evidence/
+  GET /api/netmap/jobs/<id> -> polling del log
   GET /api/tasks -> fusiona JOBS + SQLite + trabajos de integraciones
   POST /api/reports/delete -> borra informe_* y vacía el historial de escaneos
        (hosts, puertos, hallazgos, good_checks, tool_runs). Conserva
@@ -263,18 +255,6 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
   - Sonda TTL best-effort: 64 Linux/Unix, 128 Windows, 255 equipo de red.
   - Si nada responde, el host queda como "SO desconocido" con confianza baja.
 
-3.3 FLUJO DE MIDGARD
---------------------------------------------------------------------------------
-  1. La UI envia target, perfil y "authorized".
-  2. integrations valida target/perfil y lanza el proceso.
-  3. midgard/cli.py -> scope.py valida alcance.
-  4. audit.py construye argv de nmap (sin shell).
-  5. docker.py ejecuta nmap en rovvska/kali-tools.
-  6. osdetect.py/nmap.py/report.py generan resultados.
-  7. evidence.py crea evidence/<fecha>-<perfil>-<target>/ con
-     manifest.json, XML/JSON y report.html.
-  8. La UI hace polling de /api/midgard/jobs/<id> y lista /api/midgard/runs.
-
 3.4 FLUJO DE NETMAP
 --------------------------------------------------------------------------------
   1. netmap.py: docker exec rovska-kali arp-scan --localnet
@@ -288,19 +268,16 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 3.5 FICHEROS CLAVE
 --------------------------------------------------------------------------------
   rovvska/api.py            servidor, rutas, estaticos, trabajos
-  rovvska/integrations.py   MIDGARD/NETMAP: jobs, perfiles, evidencias
+  rovvska/integrations.py   Netmap y visor de paquetes de evidencia
+  rovvska/evidence_pack.py  manifest.json, hashes y artefactos
   rovvska/scanner.py        motor de escaneo ROVSKA
   rovvska/analyzer.py       refinado de SO/servicios
   rovvska/report.py         informes HTML/JSON/MD
   rovvska/config.py         BASE_DIR, data_dir, web_dir, puertos
-  midgard/cli.py            CLI (scan, ls, show, report, msf, verify)
-  midgard/audit.py          orquesta nmap + evidencia
-  midgard/evidence.py       manifest.json, hashes, listado
-  midgard/config.py         profiles/, evidence/, imagen Docker
   netmap/netmap.py          descubrimiento y JSON
   netmap/mapgen.py          render HTML/SVG
   web/index.html            panel ROVSKA (unico documento)
-  web/app.js                SPA: panel + MIDGARD + Netmap + LibreNMS
+  web/app.js                SPA: panel + Evidencias + Netmap + LibreNMS
   web/styles.css            estilos del panel
   run.sh / Makefile         lanzadores
 
@@ -319,19 +296,16 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
 ================================================================================
 
   "Con la descripcion de LEEME.txt, genera un esquema grafico (Mermaid o SVG)
-   del proyecto ROVSKA-MIDGARD con cuatro vistas:
+   del proyecto ROVSKA con tres vistas:
 
    A) Infraestructura: navegador, panel ROVSKA (:8780), contenedor
       rovska-kali, LibreNMS (:8000, db :3306, redis :6379, dispatcher),
       LAN y equipos SNMP. Etiqueta protocolo y puerto en cada arista.
 
    B) Panel: navegador -> api.py -> {web estatico, SQLite, integrations.py}
-      -> {motor ROVSKA, MIDGARD, NETMAP}.
+      -> {motor ROVSKA, NETMAP, visor de evidencias}.
 
-   C) MIDGARD: UI -> /api/midgard/run -> integrations -> python -m midgard
-      -> scope -> nmap en Docker -> evidencia (manifest + report) -> UI.
-
-   D) NETMAP: netmap.py -> arp-scan en rovska-kali -> ping/nmap ->
+   C) NETMAP: netmap.py -> arp-scan en rovska-kali -> ping/nmap ->
       scan.json -> mapgen.py -> index.html -> serve_netmap -> navegador.
 
    Usa los nombres reales de ficheros y funciones. Linea discontinua para lo
@@ -346,7 +320,7 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
   ~/ROVSKA_NETMAP una vez migrados sus contenidos.
 
   En _legacy/ se conserva material que no forma parte del programa:
-      ARREGLAR, ARREGLAR.save, README antiguo, midgard-run.sh
+      ARREGLAR, ARREGLAR.save y el README antiguo.
 
   En docs/assets/ estan las imagenes originales (ROVSKA.png, esquema, etc.).
 

@@ -1146,7 +1146,7 @@ details[open] summary { color: var(--primary); margin-bottom: 3px; }
   .panel, .kpi, .chart-card, .finding, .table-wrap { border-color: #ccc; background: #fff; color: #111; }
 }
 
-/* ---------- vistas integradas: MIDGARD / NETMAP / LIBRENMS ---------- */
+/* ---------- vistas integradas: EVIDENCIAS / NETMAP / LIBRENMS ---------- */
 .tool-pad { padding: 16px; }
 .tool-form-grid {
   display: grid;
@@ -1323,7 +1323,7 @@ details[open] summary { color: var(--primary); margin-bottom: 3px; }
   html[data-layout="app"] .nav-btn[data-view="frameworks"]::before { content: "▥"; }
   html[data-layout="app"] .nav-btn[data-view="compare"]::before { content: "⇄"; }
   html[data-layout="app"] .nav-btn[data-view="reports"]::before { content: "▤"; }
-  html[data-layout="app"] .nav-btn[data-view="midgard"]::before { content: "◈"; }
+  html[data-layout="app"] .nav-btn[data-view="evidence"]::before { content: "◈"; }
   html[data-layout="app"] .nav-btn[data-view="netmap"]::before { content: "⬡"; }
   html[data-layout="app"] .nav-btn[data-view="librenms"]::before { content: "◫"; }
   html[data-layout="app"] .nav-btn[data-view="settings"]::before { content: "⚙"; }

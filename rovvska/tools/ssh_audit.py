@@ -29,9 +29,15 @@ class SshAuditTool(Tool):
         if not self.available(ctx.runner):
             return self.missing(ctx)
         result = ToolResult(tool=self.name)
+        scanned = 0
         for host in ctx.hosts:
             for port in [p for p in host.ports if p.port == 22 or p.service == "ssh"]:
+                scanned += 1
                 self._scan(ctx, host.ip, port.port, result)
+        if not scanned:
+            ctx.warn("sin puerto SSH que auditar")
+        else:
+            ctx.info(f"{scanned} puerto(s) auditados · {len(result.findings)} hallazgo(s) de ssh-audit")
         return result
 
     def _scan(self, ctx: ToolContext, ip: str, port: int, result: ToolResult) -> None:

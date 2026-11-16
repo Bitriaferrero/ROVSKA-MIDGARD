@@ -256,9 +256,9 @@ def refine_os(host: Host) -> None:
     low = text.lower()
     candidate = ""
 
-    # Mismo criterio que MIDGARD: la versión exacta de un servicio RouterOS
-    # ("MikroTik router ftpd 6.49.23") manda sobre la rama aproximada del
-    # `osmatch` de nmap ("RouterOS 6.19").
+    # La versión exacta de un servicio RouterOS ("MikroTik router ftpd
+    # 6.49.23") manda sobre la rama aproximada del `osmatch` de nmap
+    # ("RouterOS 6.19").
     routeros = ""
     for port in host.ports:
         blob = f"{port.product} {port.version} {port.extrainfo} {port.service}"

@@ -10,6 +10,7 @@ evento para que el panel pueda seguirlo en vivo.
 from __future__ import annotations
 
 import concurrent.futures
+import ipaddress
 import json
 import re
 import shutil
@@ -20,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import analyzer, db, evidence_pack, report
+from . import analyzer, db, evidence_pack, netprobe, report
 from .config import SETTINGS, Settings
 from .models import Host, Port, SEV_WEIGHT, counts_by_severity, risk_meta
 from .runner import get_runner
@@ -613,7 +614,10 @@ def run_operation(
         raise ValueError(f"herramienta desconocida: {tool_name}")
     if tool.spec.requires_attack and not settings.allow_attack:
         dry_run = True
-    params.setdefault("execute", not dry_run)
+    if dry_run:
+        params["execute"] = False
+    else:
+        params.setdefault("execute", True)
     params.setdefault("authorization", authorization)
 
     operation_id = operation_id or db.new_id("op")
@@ -637,7 +641,10 @@ def run_operation(
         ),
     )
 
+    lines: list[str] = []
+
     def log(message: str, level: str = "info") -> None:
+        lines.append(message)
         db.record_event(message, level, operation_id=operation_id, scan_id=scan_id)
         if progress:
             try:
@@ -655,6 +662,31 @@ def run_operation(
         log(message, "error")
         return _load_operation(operation_id)
 
+    if not params.get("hosts") and not params.get("ports"):
+        inventory = operation_inventory(target)
+        if inventory:
+            params["hosts"] = [{"ip": target, "ports": inventory}]
+            log(
+                f"Puertos considerados en {target}: "
+                + ", ".join(str(item["port"]) for item in inventory),
+                "info",
+            )
+        elif not dry_run:
+            ports = netprobe.open_ports(target, netprobe.ports_for(tool.spec.category))
+            if ports:
+                params["ports"] = ports
+                log(
+                    f"Puertos abiertos en {target}: "
+                    + ", ".join(str(port) for port in ports),
+                    "info",
+                )
+            else:
+                log(
+                    "Sin puertos conocidos para el objetivo; indica 'ports' en los "
+                    "parámetros o ejecuta antes un escaneo del host.",
+                    "warn",
+                )
+
     hosts = _hosts_from_params(params, target)
     ctx = ToolContext(
         runner=runner,
@@ -669,53 +701,105 @@ def run_operation(
         hosts=hosts,
         cancel_event=cancel_event,
     )
+
+    def stored_text() -> str:
+        return "\n".join(lines)[-20000:]
+
     log(f"Operación {tool_name} sobre {target} (dry_run={dry_run})", "start")
     if cancel_event is not None and cancel_event.is_set():
-        db.execute(
-            "UPDATE operations SET status='cancelled', finished_at=? WHERE id=?",
-            (db.utc_now(), operation_id),
-        )
         log(f"Operación {tool_name} cancelada antes de ejecutar", "warn")
+        db.execute(
+            "UPDATE operations SET status='cancelled', finished_at=?, log=? WHERE id=?",
+            (db.utc_now(), stored_text(), operation_id),
+        )
         return _load_operation(operation_id)
     try:
         result = tool.run(ctx)
         if cancel_event is not None and cancel_event.is_set():
-            db.execute(
-                "UPDATE operations SET status='cancelled', finished_at=? WHERE id=?",
-                (db.utc_now(), operation_id),
-            )
             log(f"Operación {tool_name} cancelada por el usuario", "warn")
+            db.execute(
+                "UPDATE operations SET status='cancelled', finished_at=?, log=? WHERE id=?",
+                (db.utc_now(), stored_text(), operation_id),
+            )
             return _load_operation(operation_id)
-        log_text = "\n".join(
-            [f"$ {' '.join(result.command)}"] if result.command else []
-        )
-        if result.error:
-            log_text += ("\n" if log_text else "") + result.error
+        if result.command:
+            rendered = "$ " + " ".join(result.command)
+            if not any(rendered in line for line in lines):
+                lines.append(rendered)
+        if result.error and not any(result.error in line for line in lines):
+            lines.append(result.error)
         for finding in result.findings:
-            log_text += f"\n[{finding.severity}] {finding.title}: {finding.evidence}"
+            lines.append(f"[{finding.severity}] {finding.title}: {finding.evidence}")
+        log(f"Operación {tool_name} terminada", "done" if result.ok else "warn")
         db.execute(
             "UPDATE operations SET status=?, finished_at=?, exit_code=?, log=?, result_json=? WHERE id=?",
             (
                 "done" if result.ok else "error",
                 db.utc_now(),
                 0 if result.ok else 1,
-                log_text[-20000:],
+                stored_text(),
                 db.json_dumps(result.to_dict()),
                 operation_id,
             ),
         )
-        log(f"Operación {tool_name} terminada", "done" if result.ok else "warn")
     except Exception as exc:  # noqa: BLE001
         cancelled = bool(cancel_event is not None and cancel_event.is_set())
-        db.execute(
-            "UPDATE operations SET status=?, finished_at=?, error=? WHERE id=?",
-            ("cancelled" if cancelled else "error", db.utc_now(), None if cancelled else str(exc), operation_id),
-        )
         log(
             f"Operación {tool_name} {'cancelada' if cancelled else 'fallida'}: {exc}",
             "warn" if cancelled else "error",
         )
+        db.execute(
+            "UPDATE operations SET status=?, finished_at=?, error=?, log=? WHERE id=?",
+            (
+                "cancelled" if cancelled else "error",
+                db.utc_now(),
+                None if cancelled else str(exc),
+                stored_text(),
+                operation_id,
+            ),
+        )
     return _load_operation(operation_id)
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _known_open_ports(ip: str) -> list[dict]:
+    """Puertos abiertos del escaneo más reciente que vio este host."""
+    row = db.query_one(
+        "SELECT p.scan_id FROM ports p JOIN scans s ON s.id = p.scan_id "
+        "WHERE p.ip=? AND p.state='open' AND p.proto='tcp' "
+        "ORDER BY s.started_at DESC LIMIT 1",
+        (ip,),
+    )
+    if not row:
+        return []
+    rows = db.query(
+        "SELECT port, proto, service, product, version FROM ports "
+        "WHERE scan_id=? AND ip=? AND state='open' AND proto='tcp' ORDER BY port",
+        (row["scan_id"], ip),
+    )
+    return [
+        {
+            "port": int(item["port"]),
+            "proto": item.get("proto", "tcp"),
+            "service": item.get("service", ""),
+            "product": item.get("product", ""),
+            "version": item.get("version", ""),
+        }
+        for item in rows
+    ][: netprobe.MAX_PORTS]
+
+
+def operation_inventory(target: str) -> list[dict]:
+    """Inventario de puertos conocido para un objetivo de una sola IP."""
+    text = str(target or "").strip()
+    return _known_open_ports(text) if _is_ip(text) else []
 
 
 def _hosts_from_params(params: dict, target: str) -> list[Host]:

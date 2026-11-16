@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ROVSKA-MIDGARD — arranque unificado. No instala nada en el host.
+# ROVSKA — arranque unificado. No instala nada en el host.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -19,7 +19,7 @@ NETMAP_IFACE="${NETMAP_IFACE:-wlan0}"
 
 usage() {
   cat <<'EOF'
-ROVSKA-MIDGARD — un solo panel, tres motores
+ROVSKA — un solo panel, dos motores
 
   ./run.sh init              crea la base de datos y los directorios
   ./run.sh doctor            comprueba Docker, contenedor y herramientas
@@ -28,20 +28,18 @@ ROVSKA-MIDGARD — un solo panel, tres motores
   ./run.sh shell             consola dentro del contenedor Kali
   ./run.sh serve             panel unificado en http://0.0.0.0:8780
   ./run.sh scan TARGET [p]   auditoría ROVSKA
-  ./run.sh midgard [...]      CLI de MIDGARD (scan, ls, show, doctor...)
   ./run.sh netmap [iface]     regenera el mapa de red
   ./run.sh librenms-up        arranca LibreNMS (deploy/librenms)
   ./run.sh librenms-down      para LibreNMS
   ./run.sh librenms-status    estado de LibreNMS
   ./run.sh status             escaneos y operaciones recientes
-  ./run.sh test              tests de ROVSKA y MIDGARD
+  ./run.sh test               tests de ROVSKA
   ./run.sh env               crea .env desde .env.example si no existe
   ./run.sh clean             borra caché de Python (no borra datos)
 
-UI:      http://<host>:8780/            (Panel · MIDGARD · Netmap)
+UI:      http://<host>:8780/            (Panel · Evidencias · Netmap)
 LibreNMS http://<host>:8000/            (servicio aparte, mismo host)
 Perfiles ROVSKA: discovery, quick, full, web, infra, deep, attack
-Perfiles MIDGARD: discovery, quick, full, web, infra, router, custom
 EOF
 }
 
@@ -97,7 +95,8 @@ case "${1:-help}" in
     ;;
   midgard)
     shift || true
-    exec "$PYTHON" -m midgard "$@"
+    echo "[!] MIDGARD se retiró del proyecto. Usa: ./run.sh scan TARGET PROFILE" >&2
+    exit 1
     ;;
   netmap)
     shift || true
@@ -120,7 +119,6 @@ case "${1:-help}" in
     ;;
   test)
     "$PYTHON" -m unittest discover -s tests -v
-    "$PYTHON" -m unittest discover -s midgard_tests -t . -v
     ;;
   clean)
     find . -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true

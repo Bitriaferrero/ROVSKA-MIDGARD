@@ -177,44 +177,34 @@ class IntegrationTaskTests(unittest.TestCase):
             integrations._JOBS[job_id] = {
                 "id": job_id,
                 "kind": kind,
-                "label": "full · 192.168.88.0/24",
-                "target": "192.168.88.0/24",
+                "label": "barrido · wlan0",
+                "target": "wlan0",
                 "status": status,
                 "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "finished_at": "" if status == "running" else time.strftime("%Y-%m-%d %H:%M:%S"),
                 "exit_code": None if status == "running" else 0,
-                "command": ["python3", "-m", "midgard"],
-                "log": deque(["MIDGARD 0.1.0", "ejecutando nmap…"], maxlen=2000),
+                "command": ["python3", "netmap/netmap.py", "--iface", "wlan0"],
+                "log": deque(["NETMAP", "barriendo wlan0…"], maxlen=2000),
             }
-
-    def test_running_midgard_job_is_visible_and_active(self) -> None:
-        self._add_job("midgard-live", "midgard")
-        payload = api.tasks_payload()
-        task = next(item for item in payload["tasks"] if item["id"] == "midgard-live")
-        self.assertEqual(task["type"], "midgard")
-        self.assertEqual(task["target"], "192.168.88.0/24")
-        self.assertEqual(task["status"], "running")
-        self.assertTrue(task["active"])
-        self.assertTrue(task["log_available"])
-        self.assertTrue(task["can_cancel"])
-        self.assertEqual(task["cancel_kind"], "midgard")
-        self.assertEqual(task["current"], "ejecutando nmap…")
-        self.assertEqual(payload["counts"]["active"], 1)
 
     def test_running_netmap_job_is_visible_and_active(self) -> None:
         self._add_job("netmap-live", "netmap")
         payload = api.tasks_payload()
         task = next(item for item in payload["tasks"] if item["id"] == "netmap-live")
         self.assertEqual(task["type"], "netmap")
+        self.assertEqual(task["target"], "wlan0")
         self.assertEqual(task["status"], "running")
         self.assertTrue(task["active"])
+        self.assertTrue(task["log_available"])
         self.assertTrue(task["can_cancel"])
         self.assertEqual(task["cancel_kind"], "netmap")
+        self.assertEqual(task["current"], "barriendo wlan0…")
+        self.assertEqual(payload["counts"]["active"], 1)
 
     def test_finished_integration_job_maps_ok_to_done(self) -> None:
-        self._add_job("midgard-done", "midgard", status="ok")
+        self._add_job("netmap-done", "netmap", status="ok")
         payload = api.tasks_payload()
-        task = next(item for item in payload["tasks"] if item["id"] == "midgard-done")
+        task = next(item for item in payload["tasks"] if item["id"] == "netmap-done")
         self.assertEqual(task["status"], "done")
         self.assertFalse(task["active"])
         self.assertFalse(task["can_cancel"])

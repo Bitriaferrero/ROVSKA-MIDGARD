@@ -90,10 +90,16 @@ class TestSslTool(Tool):
         if not self.available(ctx.runner):
             return self.missing(ctx)
         result = ToolResult(tool=self.name)
+        scanned = 0
         for host in ctx.hosts:
             urls = [u for u in http_urls(host) if u.startswith("https://")]
             for url in urls[:4]:
+                scanned += 1
                 self._scan(ctx, host.ip, url, result)
+        if not scanned:
+            ctx.warn("sin servicios HTTPS que analizar")
+        else:
+            ctx.info(f"{scanned} URL(s) analizadas · {len(result.findings)} hallazgo(s) de testssl")
         return result
 
     def _scan(self, ctx: ToolContext, ip: str, url: str, result: ToolResult) -> None:

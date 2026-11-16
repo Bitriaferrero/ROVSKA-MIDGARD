@@ -47,9 +47,15 @@ class WebFuzzTool(Tool):
             return self.missing(ctx)
         wordlist = str(ctx.options.get("wordlist") or WORDLISTS[0])
         result = ToolResult(tool=self.name)
+        scanned = 0
         for host in ctx.hosts:
             for url in http_urls(host)[:4]:
+                scanned += 1
                 self._scan(ctx, host.ip, url, wordlist, result)
+        if not scanned:
+            ctx.warn("sin servicios web que analizar")
+        else:
+            ctx.info(f"{scanned} URL(s) analizadas · {len(result.findings)} hallazgo(s) de ffuf")
         return result
 
     def _scan(self, ctx: ToolContext, ip: str, url: str, wordlist: str, result: ToolResult) -> None:

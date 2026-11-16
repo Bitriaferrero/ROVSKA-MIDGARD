@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from .config import SETTINGS
 
 API_URL = "https://api.pwnedpasswords.com/range/"
-USER_AGENT = "ROVSKA-MIDGARD (auditoria autorizada)"
+USER_AGENT = "ROVSKA (auditoria autorizada)"
 
 
 @dataclass(frozen=True)

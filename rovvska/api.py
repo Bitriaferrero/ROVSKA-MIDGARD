@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import analyzer, compare, db, importer, integrations, orchestrator, proxmox, report, scanner
 from .config import SETTINGS
 from .jobs import JOBS
-from .models import Host, Port, SEV_ORDER, SEV_WEIGHT, counts_by_severity, risk_meta
+from .models import Host, Port, SEV_ORDER, SEV_WEIGHT, risk_meta
 from .runner import get_runner
 from .scope import ScopeError, check_target
 from .tools import catalog, get_tool
@@ -202,128 +202,6 @@ def _timestamp(value: str) -> float:
         return 0.0
 
 
-def _midgard_started_at(name: str, manifest: dict) -> str:
-    """El nombre del directorio guarda la hora de inicio; el manifiesto, la de fin."""
-    match = re.match(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})", name)
-    if match:
-        return "{}-{}-{} {}:{}:{}".format(*match.groups())
-    return str(manifest.get("created_at") or "")
-
-
-def _midgard_os_name(value) -> str:
-    if isinstance(value, str):
-        return value.strip()
-    if not isinstance(value, dict):
-        return ""
-    name = str(value.get("name") or "").strip()
-    version = str(value.get("version") or "").strip()
-    if name and version and version not in name:
-        return f"{name} {version}"
-    return name
-
-
-def _midgard_host(raw: dict) -> dict:
-    """Adapta un host de ``evidence/*/hosts.json`` al modelo del panel."""
-    os_info = raw.get("os") if isinstance(raw.get("os"), dict) else {}
-    model = Host(
-        ip=str(raw.get("ip") or ""),
-        mac=str(raw.get("mac") or ""),
-        vendor=str(raw.get("vendor") or ""),
-        hostnames=[str(item) for item in (raw.get("hostnames") or []) if item],
-        os=_midgard_os_name(os_info),
-        type=str(os_info.get("device") or ""),
-        hostscripts={str(k): str(v) for k, v in (raw.get("scripts") or {}).items()},
-        extra={
-            "os_confidence": os_info.get("confidence", ""),
-            "os_score": os_info.get("score", 0),
-            "os_sources": list(os_info.get("sources") or []),
-        },
-    )
-    for item in raw.get("ports") or []:
-        if not isinstance(item, dict):
-            continue
-        state = str(item.get("state") or "open")
-        if state not in {"open", "open|filtered"}:
-            continue
-        number = int(item.get("port") or 0)
-        if not number:
-            continue
-        model.add_port(
-            Port(
-                port=number,
-                proto=str(item.get("proto") or "tcp"),
-                service=str(item.get("service") or item.get("name") or ""),
-                product=str(item.get("product") or ""),
-                version=str(item.get("version") or ""),
-                extrainfo=str(item.get("extrainfo") or ""),
-                scripts={str(k): str(v) for k, v in (item.get("scripts") or {}).items()},
-            )
-        )
-    analyzer.classify_host(model)
-    return model.to_dict()
-
-
-def _midgard_events() -> list[dict]:
-    """Ejecuciones MIDGARD ya terminadas, como eventos del mismo contexto."""
-    events: list[dict] = []
-    root = integrations.EVIDENCE_DIR
-    if not root.is_dir():
-        return events
-    for path in root.iterdir():
-        if not path.is_dir():
-            continue
-        manifest_path = path / "manifest.json"
-        if not manifest_path.is_file():
-            continue
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        # Los paquetes de evidencia de ROVSKA duplican un escaneo que ya está
-        # en la base de datos y no aportan hallazgos al contexto. Se ven en la
-        # pestaña Evidencias, pero no deben convertirse en el "último escaneo".
-        if str(manifest.get("tool") or "MIDGARD").upper() == "ROVSKA":
-            continue
-        hosts: list[dict] = []
-        hosts_path = path / "hosts.json"
-        if hosts_path.is_file():
-            try:
-                payload = json.loads(hosts_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                payload = {}
-            for raw in payload.get("hosts") or []:
-                if isinstance(raw, dict) and raw.get("ip"):
-                    hosts.append(_midgard_host(raw))
-        started = _midgard_started_at(path.name, manifest)
-        status = str(manifest.get("status") or "ok").lower()
-        target = str(manifest.get("target") or "")
-        events.append(
-            {
-                "source": "midgard",
-                "id": path.name,
-                "target": target,
-                "profile": str(manifest.get("profile") or ""),
-                "mode": str(manifest.get("profile") or ""),
-                "status": status,
-                "scanned_at": started,
-                "finished_at": str(manifest.get("created_at") or ""),
-                "ts": _timestamp(started),
-                "sweep": _sweep_target(target),
-                "active": False,
-                "ok": status == "ok",
-                "hosts": hosts,
-                "findings": [],
-                "by_host": {},
-                "good_checks": [],
-                "proxmox": {},
-                "attack": {},
-                "frameworks": {},
-                "limitations": [],
-            }
-        )
-    return events
-
-
 def _running_event(
     source: str, event_id: str, target: str, started_at: str, profile: str = ""
 ) -> dict:
@@ -363,24 +241,6 @@ def _running_events() -> list[dict]:
                 str(job.get("id") or ""),
                 str(job.get("target") or ""),
                 str(job.get("started_at") or ""),
-            )
-        )
-    try:
-        jobs = integrations.list_jobs("midgard")
-    except Exception:  # noqa: BLE001 - una integración rota no debe tumbar el panel
-        jobs = []
-    for job in jobs:
-        if str(job.get("status") or "").lower() != "running" or not job.get("live"):
-            continue
-        label = str(job.get("label") or "")
-        profile = label.split(" · ", 1)[0] if " · " in label else label
-        events.append(
-            _running_event(
-                "midgard",
-                str(job.get("id") or ""),
-                str(job.get("target") or ""),
-                str(job.get("started_at") or ""),
-                profile,
             )
         )
     return events
@@ -425,9 +285,8 @@ def build_payload() -> dict:
                 "limitations": rep.get("limitations", []),
             }
         )
-    events += _midgard_events()
     events += _running_events()
-    events.sort(key=lambda item: (item["ts"], 0 if item["source"] == "rovska" else 1))
+    events.sort(key=lambda item: item["ts"])
 
     # Un barrido (subred) abre un contexto nuevo: lo anterior deja de mostrarse.
     # Los escaneos de una IP suelta se suman al contexto vigente. Nada se borra
@@ -444,8 +303,7 @@ def build_payload() -> dict:
             ip = host.get("ip")
             if not ip:
                 continue
-            if event["source"] == "rovska":
-                _refresh_host_os(host)
+            _refresh_host_os(host)
             entry = host_map.setdefault(
                 ip, {"ip": ip, "history": [], "first_seen": scanned}
             )
@@ -883,8 +741,8 @@ def tasks_payload() -> dict:
         )
         seen.add(job.get("id", ""))
 
-    # MIDGARD/NETMAP viven fuera de los JOBS de ROVSKA y fuera de SQLite.
-    for job in integrations.list_jobs():
+    # NETMAP vive fuera de los JOBS de ROVSKA y fuera de SQLite.
+    for job in integrations.list_jobs("netmap"):
         job_id = job.get("id", "")
         if not job_id or job_id in seen:
             continue
@@ -1158,26 +1016,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, _reports_payload())
             if path == "/api/jobs":
                 return self.send_json(200, JOBS.list())
-            if path == "/api/integrations":
-                return self.send_json(200, integrations.overview())
-            if path == "/api/midgard/profiles":
-                return self.send_json(200, integrations.profiles())
-            if path == "/api/midgard/runs":
-                return self.send_json(200, integrations.midgard_runs())
-            if path.startswith("/api/midgard/runs/"):
-                run_id = unquote(path[len("/api/midgard/runs/") :]).strip("/")
+            if path == "/api/evidence/runs":
+                return self.send_json(200, integrations.evidence_runs())
+            if path.startswith("/api/evidence/runs/"):
+                run_id = unquote(path[len("/api/evidence/runs/") :]).strip("/")
                 try:
-                    return self.send_json(200, integrations.midgard_run(run_id))
+                    return self.send_json(200, integrations.evidence_run(run_id))
                 except FileNotFoundError:
                     return self.send_error_json(404, "ejecución no encontrada")
-            if path == "/api/midgard/jobs":
-                return self.send_json(200, integrations.list_jobs("midgard"))
-            if path.startswith("/api/midgard/jobs/"):
-                job_id = unquote(path[len("/api/midgard/jobs/") :]).strip("/")
-                job = integrations.get_job(job_id)
-                if not job:
-                    return self.send_error_json(404, "trabajo no encontrado")
-                return self.send_json(200, job)
             if path == "/api/netmap":
                 return self.send_json(200, integrations.netmap_data())
             if path == "/api/netmap/jobs":
@@ -1199,9 +1045,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/netmap/"):
                 return self.serve_netmap(path[len("/netmap/") :])
-            # Las antiguas páginas sueltas abren la vista interna del SPA.
+            # La antigua página suelta abre la vista interna del SPA.
             if path in {"/midgard.html", "/netmap.html"}:
-                target = "/#midgard" if path == "/midgard.html" else "/#netmap"
+                target = "/#evidence" if path == "/midgard.html" else "/#netmap"
                 self.send_response(302)
                 self.send_header("Location", target)
                 self.send_header("Content-Length", "0")
@@ -1254,12 +1100,6 @@ class Handler(BaseHTTPRequestHandler):
                     (db.utc_now(), scan_id),
                 )
                 return self.send_json(200, {"ok": True, "scan_id": scan_id})
-            if path.startswith("/api/midgard/jobs/") and path.endswith("/cancel"):
-                job_id = unquote(path[len("/api/midgard/jobs/") : -len("/cancel")].strip("/"))
-                job = integrations.cancel_job(job_id)
-                if not job:
-                    return self.send_error_json(404, "trabajo no encontrado")
-                return self.send_json(200, {"ok": True, "job": job})
             if path.startswith("/api/netmap/jobs/") and path.endswith("/cancel"):
                 job_id = unquote(path[len("/api/netmap/jobs/") : -len("/cancel")].strip("/"))
                 job = integrations.cancel_job(job_id)
@@ -1320,8 +1160,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, proxmox.status(force=True))
             if path == "/api/orchestrate":
                 return self.orchestrate(body)
-            if path == "/api/midgard/run":
-                return self.start_midgard(body)
             if path == "/api/netmap/scan":
                 return self.start_netmap(body)
             return self.send_error_json(404, "ruta no encontrada")
@@ -1550,19 +1388,6 @@ class Handler(BaseHTTPRequestHandler):
         if not file_path.is_file():
             return self.send_error_json(404, "no encontrado")
         self._send_file(file_path)
-
-    def start_midgard(self, body: dict) -> None:
-        try:
-            job = integrations.start_midgard(
-                str(body.get("target", "")),
-                str(body.get("profile", "quick")),
-                bool(body.get("authorized")),
-            )
-        except RuntimeError as exc:
-            return self.send_error_json(409, str(exc))
-        except ValueError as exc:
-            return self.send_error_json(400, str(exc))
-        return self.send_json(202, job)
 
     def start_netmap(self, body: dict) -> None:
         try:

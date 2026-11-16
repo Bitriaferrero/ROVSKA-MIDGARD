@@ -45,6 +45,9 @@ class HttpProbeTool(Tool):
 
     def run(self, ctx: ToolContext) -> ToolResult:
         result = ToolResult(tool=self.name)
+        if ctx.options.get("execute") is False:
+            ctx.warn("dry-run: sonda HTTP no ejecutada")
+            return result
         for host in list(ctx.hosts):
             for url in http_urls(host):
                 data = self._probe(url)
