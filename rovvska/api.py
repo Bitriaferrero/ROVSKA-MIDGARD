@@ -22,7 +22,9 @@ import ipaddress
 import json
 import mimetypes
 import os
+import queue
 import re
+import signal
 import threading
 import time
 import traceback
@@ -33,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import analyzer, compare, db, importer, integrations, orchestrator, proxmox, report, scanner
+from . import analyzer, compare, db, importer, integrations, orchestrator, proxmox, report, scanner, terminal
 from .config import SETTINGS
 from .jobs import JOBS
 from .models import Host, Port, SEV_ORDER, SEV_WEIGHT, risk_meta
@@ -533,6 +535,7 @@ def _public_settings() -> dict:
         "reports_dir": str(SETTINGS.reports_dir),
         "data_dir": str(SETTINGS.data_dir),
         "api_token_required": bool(SETTINGS.api_token),
+        "terminal": terminal.SESSIONS.status(),
     }
 
 
@@ -968,6 +971,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, row)
             if path == "/api/events":
                 return self.stream_events()
+            if path == "/api/terminal":
+                return self.send_json(200, terminal.SESSIONS.status())
+            if path.startswith("/api/terminal/") and path.endswith("/stream"):
+                session_id = unquote(
+                    path[len("/api/terminal/") : -len("/stream")].strip("/")
+                )
+                token = (query.get("token") or [""])[0]
+                replay = (query.get("replay") or ["0"])[0] in {"1", "true", "yes"}
+                return self.stream_terminal(session_id, token, replay)
             if path == "/api/findings":
                 scan_id = (query.get("scan_id") or [""])[0]
                 severity = (query.get("severity") or [""])[0].upper()
@@ -1072,6 +1084,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST -----------------------------------------------------------
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/api/terminal" or path.startswith("/api/terminal/"):
+            return self.handle_terminal_post(path)
         if not self.guard_write():
             return
         try:
@@ -1341,6 +1355,114 @@ class Handler(BaseHTTPRequestHandler):
             {"plan": plan, "job_id": job_id, "status": "queued", "scope": decision.to_dict()},
         )
 
+    # -- terminal --------------------------------------------------------
+    def handle_terminal_post(self, path: str) -> None:
+        """Crea una sesión PTY o escribe/redimensiona/cierra una existente."""
+
+        if not self.same_origin():
+            return self.send_error_json(403, "origen no permitido")
+        try:
+            if path == "/api/terminal":
+                if SETTINGS.api_token and not self.authorized():
+                    return self.send_error_json(401, "token requerido (X-ROVSKA-Token)")
+                body = self.read_json(limit=4_096)
+                theme = str(body.get("theme") or "").strip().lower()[:32]
+                session = terminal.SESSIONS.create(theme=theme)
+                return self.send_json(
+                    201,
+                    {
+                        "id": session.id,
+                        "token": session.token,
+                        "container": SETTINGS.container,
+                        "cwd": terminal.TERMINAL_CWD,
+                        "theme": session.theme,
+                        "idle_timeout": terminal.IDLE_TIMEOUT,
+                    },
+                )
+
+            rest = unquote(path[len("/api/terminal/") :].strip("/"))
+            action = ""
+            session_id = rest
+            for suffix in ("/input", "/resize", "/close"):
+                if rest.endswith(suffix):
+                    action = suffix[1:]
+                    session_id = rest[: -len(suffix)]
+                    break
+            if action not in {"input", "resize", "close"} or not session_id:
+                return self.send_error_json(404, "acción de terminal desconocida")
+
+            token = self.headers.get("X-ROVSKA-Terminal", "") or (
+                parse_qs(urlparse(self.path).query).get("token") or [""]
+            )[0]
+            if action == "close":
+                terminal.SESSIONS.close(session_id, token)
+                return self.send_json(200, {"ok": True})
+
+            session = terminal.SESSIONS.get(session_id, token)
+            body = self.read_json(limit=terminal.MAX_INPUT * 4 + 1024)
+            if action == "input":
+                session.write(str(body.get("data", "")))
+                return self.send_json(200, {"ok": True})
+            session.resize(int(body.get("cols", 80)), int(body.get("rows", 24)))
+            return self.send_json(200, {"ok": True})
+        except terminal.TerminalAuthError:
+            return self.send_error_json(403, "token de terminal no válido")
+        except terminal.TerminalNotFound:
+            return self.send_error_json(404, "sesión de terminal no encontrada")
+        except terminal.TerminalError as exc:
+            return self.send_error_json(409, str(exc))
+        except (ValueError, TypeError) as exc:
+            return self.send_error_json(400, f"datos de terminal no válidos: {exc}")
+
+    def stream_terminal(self, session_id: str, token: str, replay: bool) -> None:
+        try:
+            session = terminal.SESSIONS.get(session_id, token)
+            client, replay_text, closed, exit_code = session.subscribe(replay=replay)
+        except terminal.TerminalNotFound:
+            return self.send_error_json(404, "sesión de terminal no encontrada")
+        except terminal.TerminalAuthError:
+            return self.send_error_json(403, "token de terminal no válido")
+        except terminal.TerminalError as exc:
+            return self.send_error_json(409, str(exc))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            if replay_text:
+                self._sse({"type": "data", "data": replay_text})
+            if closed:
+                self._sse({"type": "end", "code": exit_code}, event="end")
+                return
+            while True:
+                try:
+                    event = client.get(timeout=15)
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    continue
+                self._sse(
+                    event,
+                    event="end" if event.get("type") == "end" else None,
+                )
+                if event.get("type") == "end":
+                    return
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        finally:
+            session.unsubscribe(client)
+
+    def _sse(self, payload: dict, event: str | None = None) -> None:
+        lines: list[str] = []
+        if event:
+            lines.append(f"event: {event}")
+        lines.append("data: " + json.dumps(payload, ensure_ascii=False))
+        self.wfile.write(("\n".join(lines) + "\n\n").encode("utf-8"))
+        self.wfile.flush()
+
     # -- SSE ------------------------------------------------------------
     def stream_events(self, operation_id: str | None = None) -> None:
         self.send_response(200)
@@ -1569,13 +1691,29 @@ def serve(host: str | None = None, port: int | None = None, open_browser: bool =
     print("=" * 64)
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    # SIGTERM (systemd, `kill`, cierre de sesión) también debe limpiar las
+    # sesiones PTY; sin esto, un apagado normal dejaría shells en el contenedor.
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def _stop(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, _stop)
+        installed = True
+    except (ValueError, OSError):
+        # Fuera del hilo principal no se pueden instalar manejadores.
+        installed = False
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[!] Servidor detenido.")
     finally:
+        if installed:
+            signal.signal(signal.SIGTERM, previous_term)
         server.server_close()
         JOBS.shutdown()
+        terminal.SESSIONS.close_all()
     return 0
 
 

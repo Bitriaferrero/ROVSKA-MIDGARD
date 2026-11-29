@@ -601,6 +601,48 @@ body.resizing { cursor: col-resize; user-select: none; }
   border-radius: var(--radius);
 }
 
+/* ---------- terminal ---------- */
+.terminal-card { margin-top: 14px; padding: 0; overflow: hidden; }
+.terminal-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+}
+.terminal-led {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--muted-2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--muted-2) 18%, transparent);
+  flex: 0 0 auto;
+}
+.terminal-led.active { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.terminal-led.connecting { background: var(--yellow); box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 18%, transparent); animation: term-pulse 1.2s ease-in-out infinite; }
+.terminal-led.error { background: var(--crit); box-shadow: 0 0 0 3px color-mix(in srgb, var(--crit) 18%, transparent); }
+@keyframes term-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.terminal-title { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.terminal-token {
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 34ch;
+  padding: 2px 7px; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--muted); font-size: 9.5px;
+}
+.terminal-token[hidden] { display: none; }
+.terminal-token code { color: var(--text); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.terminal-host {
+  height: min(62vh, 540px); min-height: 320px;
+  background: var(--term-bg, #080808); padding: 10px 12px;
+}
+.terminal-host .xterm { height: 100%; }
+.terminal-host .xterm-viewport { background: transparent !important; }
+.terminal-placeholder { color: color-mix(in srgb, var(--term-fg, #8a8a8a) 55%, transparent); font-size: 12px; padding: 10px; line-height: 1.5; }
+.terminal-foot {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 7px 12px; border-top: 1px solid var(--line);
+  color: var(--muted-2); font-size: 9.5px;
+}
+@media (max-width: 760px) {
+  .terminal-host { height: 55vh; min-height: 260px; }
+  .terminal-actions { margin-left: 0; }
+  .terminal-token { max-width: 100%; }
+}
+
 .hero {
   display: flex; align-items: center; justify-content: space-between; gap: 22px;
   padding: 20px 22px; position: relative; overflow: hidden;

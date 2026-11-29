@@ -170,6 +170,9 @@ Directorio raiz:  ~/ROVSKA-MIDGARD
     - Panel        auditoria ROVSKA (hosts, operaciones, ATT&CK, informes)
     - Operaciones  lanzar herramientas y ver el catalogo disponible
     - Tareas       historial, cancelar tareas activas y "Limpiar completadas"
+    - Terminal     bash interactiva dentro del contenedor Kali (solo runner
+                   Docker, token por sesion, sin transcripcion ni historial);
+                   paleta y colores de ls segun el tema activo
     - Evidencias   visor de solo lectura de los paquetes de evidence/
     - Netmap       mapa, inventario y boton de actualizacion
     - LibreNMS     vista embebida del servicio :8000

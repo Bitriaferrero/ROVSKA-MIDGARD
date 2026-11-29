@@ -191,7 +191,8 @@ de evidencia en el **Panel**.
 
 ## Panel web
 
-Una sola página, sin dependencias, con la estética de `AUDITORIA_PLUS/OVERSEER`:
+Una sola página y sin dependencias externas (xterm.js va vendorizado en
+`web/vendor/`), con la estética de `AUDITORIA_PLUS/OVERSEER`:
 
 - **Panel**: riesgo global, KPIs, severidad, servicios/puertos más vistos,
   evolución entre escaneos, hosts con más riesgo y hallazgos filtrables. Incluye
@@ -206,6 +207,24 @@ Una sola página, sin dependencias, con la estética de `AUDITORIA_PLUS/OVERSEER
   importaciones) con objetivo, estado, duración, último paso, log y botón de
   cancelación. Se refresca cada 5 segundos y el contador de la barra superior
   muestra cuántas tareas siguen activas.
+- **Terminal**: shell interactiva (`bash`) dentro del contenedor Kali, en
+  `/data`, para lanzar herramientas a mano. Solo se habilita con el runner
+  Docker y el contenedor en marcha; nunca abre un shell del host. La salida
+  viaja por SSE y la entrada por `POST`, con un token efímero por sesión que la
+  interfaz muestra y permite copiar. Hay un máximo de 4 sesiones simultáneas,
+  expiran tras 30 minutos de inactividad y se cierran al salir de la vista o al
+  cerrar la página. No se guarda transcripción: el buffer vive solo en memoria
+  y el shell arranca con `HISTFILE=/dev/null`. Si `ROVSKA_API_TOKEN` está
+  definido, crear una sesión exige ese token (`X-ROVSKA-Token`). El terminal
+  toma la paleta de la plantilla activa: Actual, Matrix, Nord, Dracula,
+  Solarized Light, Gruvbox, Tokyo Night y Catppuccin, también si se cambia el
+  tema con una sesión abierta. Los colores de `ls` también siguen al tema: el
+  frontend envía `theme` al crear la sesión, el backend consulta una tabla
+  blanca (`LS_COLORS_THEMES`) y arranca `bash` con un rcfile efímero en el
+  tmpfs del contenedor que se borra al cargarse. Matrix pinta directorios en
+  verde y Gruvbox en ámbar; el resto conserva el azul de `dircolors`. Como
+  `LS_COLORS` se fija al arrancar el shell, un cambio de tema con la sesión
+  abierta se aplica con **Nueva sesión**.
 - **ATT&CK**: matriz Enterprise por táctica y cadena de ataque reconstruida en
   siete fases (las no evaluadas se marcan como tal, sin inventar evidencia).
 - **Marcos**: tablas PTES, OSSTMM, OWASP Top 10, WSTG y CWE con conteos.
@@ -226,7 +245,9 @@ Una sola página, sin dependencias, con la estética de `AUDITORIA_PLUS/OVERSEER
   `data-layout="app"` en `<html>`, se guarda en `localStorage`
   (`rovska.layout`) y su CSS queda aislado bajo
   `@media screen and (min-width: 981px)`; sin ese atributo, o en móvil, se
-  mantiene la web clásica. La impresión usa siempre los estilos claros.
+  mantiene la web clásica. La impresión usa siempre los estilos claros. El
+  terminal hereda la paleta del tema activo mediante `TERMINAL_THEMES` y la
+  cambia en caliente con `term.options.theme`.
 
 Atajos: `/` busca, `R` recarga, `Esc` cierra el modal.
 
@@ -335,6 +356,28 @@ añade `attack`, `frameworks`, `operations`, `tools`, `stats`, `limitations` y
   **Tareas** está abierta. Si el servidor aún no expone la ruta, reconstruye la
   tabla con `/api/data` para no romper la interfaz.
 
+### Terminal
+
+- `GET /api/terminal` devuelve el estado: `enabled`, `container`, `cwd`,
+  `sessions`, `max_sessions`, `idle_timeout` y `reason` (por qué está
+  deshabilitado, si aplica).
+- `POST /api/terminal` crea la sesión y responde `201` con `id` y un `token`
+  efímero. Acepta `{"theme":"<plantilla>"}` para elegir los colores de `ls`
+  (tabla blanca limitada a `matrix` y `gruvbox`; cualquier otro valor, o
+  ninguno, deja el azul del contenedor). Solo funciona con el runner Docker y
+  el contenedor en marcha; si `ROVSKA_API_TOKEN` está definido, exige
+  `X-ROVSKA-Token`.
+- `GET /api/terminal/<id>/stream?token=<token>&replay=1` abre el SSE de salida.
+  `replay=1` reenvía el buffer inicial en memoria; las reconexiones usan
+  `replay=0` para no duplicar texto. El evento `end` cierra la sesión.
+- `POST /api/terminal/<id>/input` con `{data}` escribe en el PTY (lotes de hasta
+  64 KB). `POST /api/terminal/<id>/resize` con `{cols, rows}` ajusta la ventana.
+  Ambos usan `X-ROVSKA-Terminal: <token>`.
+- `POST /api/terminal/<id>/close?token=<token>` termina la sesión y sus procesos
+  dentro del contenedor (también cuando la pestaña se cierra con `sendBeacon`).
+- Límites: 4 sesiones simultáneas, 30 minutos de inactividad y buffer de salida
+  de 200 KB solo en memoria. No se escribe transcripción ni historial de shell.
+
 ---
 
 ## Estructura del repositorio
@@ -352,9 +395,10 @@ ROVSKA/
 │   ├── compare.py         diff entre escaneos
 │   ├── importer.py        importación JSON/XML
 │   ├── orchestrator.py    OpenCode como cerebro
+│   ├── terminal.py        PTY dentro del contenedor Kali (SSE + POST)
 │   ├── mcp_server.py      servidor MCP por stdio
 │   └── cli.py             interfaz de línea de comandos
-├── web/                   panel (HTML/CSS/JS sin dependencias)
+├── web/                   panel (HTML/CSS/JS) + vendor/xterm.js
 ├── docker/kali/           Dockerfile, entrypoint y lista de herramientas
 ├── data/                  base de datos, informes, evidencias y trabajo
 ├── docs/                  arquitectura, metodología, seguridad y roadmap

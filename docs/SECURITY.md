@@ -83,6 +83,16 @@ los binarios del host y **no** ofrece aislamiento; no lo uses en producción.
 - **Token de API**: si `ROVSKA_API_TOKEN` está definido, toda escritura exige
   `X-ROVSKA-Token`. Las lecturas no lo exigen; si necesitas confidencialidad,
   usa un proxy con autenticación o túnel SSH.
+- **Terminal**: solo abre `bash` dentro de `rovska-kali` (nunca el host) y
+  únicamente con el runner Docker. Cada sesión usa un token efímero propio que
+  viaja en `X-ROVSKA-Terminal` o en la query del stream SSE; crear la sesión
+  exige además `X-ROVSKA-Token` si `ROVSKA_API_TOKEN` está configurado. Hay un
+  máximo de 4 sesiones, caducan por inactividad (30 min) y se limpian al salir
+  de la vista, cerrar la pestaña o parar el panel. No se guarda transcripción:
+  el buffer está solo en memoria y el shell arranca con `HISTFILE=/dev/null`.
+  El `theme` que envía el cliente no llega a la línea de comandos: solo sirve
+  para consultar una tabla blanca interna de colores de `ls` y se aplica desde
+  un rcfile efímero que se borra al cargarse.
 - **Same-origin**: se rechazan escrituras con `Origin` distinto del `Host` para
   mitigar CSRF.
 - **Límite de cuerpo**: 2 MB por petición.

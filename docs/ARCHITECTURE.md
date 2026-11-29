@@ -9,7 +9,8 @@ y el contrato de los informes.
 ## 1. Principios de diseño
 
 1. **Cero dependencias en el host.** Backend y panel usan la biblioteca estándar
-   de Python y JavaScript nativo. No hay `pip`, `npm`, ni ORM.
+   de Python y JavaScript nativo. No hay `pip`, `npm`, ni ORM. La terminal usa
+   xterm.js vendorizado en `web/vendor/`: se sirve como estático, sin CDN.
 2. **Herramientas aisladas.** Todo binario de pentest se ejecuta en el
    contenedor `rovska-kali` mediante `docker exec`. El host nunca instala
    `nmap`, `hydra` ni similares.

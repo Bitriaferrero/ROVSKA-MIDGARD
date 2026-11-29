@@ -39,6 +39,7 @@
   </script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a0a'/%3E%3Cpath d='M7 9l9 7-9 7M17 9l9 7-9 7' stroke='%23fab283' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='8' r='2' fill='%23e06c75'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="vendor/xterm.min.css">
 </head>
 <body>
   <div class="app">
@@ -55,6 +56,7 @@
         <button class="nav-btn active" data-view="overview" data-label="Panel" title="Panel" type="button">Panel</button>
         <button class="nav-btn" data-view="operations" data-label="Ops" title="Operaciones" type="button">Operaciones</button>
         <button class="nav-btn" data-view="tasks" data-label="Tareas" title="Tareas" type="button">Tareas<span class="nav-count" id="task-count" hidden></span></button>
+        <button class="nav-btn" data-view="terminal" data-label="Terminal" title="Terminal dentro de Kali" type="button">Terminal</button>
         <button class="nav-btn" data-view="attack" data-label="ATT&amp;CK" title="ATT&amp;CK" type="button">ATT&amp;CK</button>
         <button class="nav-btn" data-view="frameworks" data-label="Marcos" title="Marcos" type="button">Marcos</button>
         <button class="nav-btn" data-view="compare" data-label="Comp." title="Comparativa" type="button">Comparativa</button>
@@ -113,6 +115,8 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="vendor/xterm.min.js"></script>
+  <script src="vendor/xterm-addon-fit.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

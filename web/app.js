@@ -83,7 +83,27 @@ const state = {
   listSortOpen: false,
   sideWidth: 440,
   opFiles: { users: null, passwords: null, combo: null },
+  terminal: {
+    session: null,
+    token: "",
+    term: null,
+    fit: null,
+    stream: null,
+    status: "idle",
+    error: "",
+    pending: "",
+    timer: null,
+    chain: Promise.resolve(),
+    starting: false,
+    restart: false,
+    closing: false,
+    observer: null,
+    retries: 0,
+    resizeTimer: null,
+  },
 };
+
+const PAGE_TOKEN = new URLSearchParams(location.search).get("token") || "";
 
 const LIST_PREFS_KEY = "rovska.listPrefs";
 const SORT_OPTIONS = [["ip", "IP"], ["name", "Nombre"], ["status", "Estado"]];
@@ -315,7 +335,10 @@ function toast(message, isError = false) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(PAGE_TOKEN ? { "X-ROVSKA-Token": PAGE_TOKEN } : {}),
+    },
     cache: "no-store",
     ...options,
   });
@@ -730,7 +753,14 @@ function renderOverview() {
   const trend = d.trend || [];
 
   return `
-  <section class="panel hero">
+  <div class="section-title">Nuevo trabajo</div>
+  <div class="panel" style="padding:16px">${scanForm("ov")}</div>
+  <div class="note" style="margin-top:10px">${toolsAvailabilityHtml()}</div>
+
+  <div class="section-title mt">Limitaciones</div>
+  <div class="note"><ul style="margin:0;padding-left:18px">${(g.limitations || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ul></div>
+
+  <section class="panel hero" style="margin-top:14px">
     <div class="hero-main">
       <div class="kicker">Panel general · ${esc(g.profile || "")}</div>
       <h2>${esc(g.target)}</h2>
@@ -800,13 +830,6 @@ function renderOverview() {
 
   <div class="section-title mt">Comprobaciones positivas</div>
   ${goodList(g.good_checks)}
-
-  <div class="section-title mt">Nuevo trabajo</div>
-  <div class="panel" style="padding:16px">${scanForm("ov")}</div>
-  <div class="note" style="margin-top:10px">${toolsAvailabilityHtml()}</div>
-
-  <div class="section-title mt">Limitaciones</div>
-  <div class="note"><ul style="margin:0;padding-left:18px">${(g.limitations || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ul></div>
   `;
 }
 
@@ -1907,6 +1930,7 @@ function applyTheme(id, { persist = true } = {}) {
       /* almacenamiento no disponible */
     }
   }
+  syncTerminalTheme();
   return theme.id;
 }
 
@@ -2700,12 +2724,571 @@ function reloadLibrenmsFrame() {
   if (frame) frame.src = `${librenmsBase()}?t=${Date.now()}`;
 }
 
+/* ---------- terminal ---------- */
+
+const TERMINAL_LABELS = {
+  idle: "inactivo",
+  connecting: "conectando",
+  active: "activa",
+  closed: "cerrada",
+  error: "error",
+};
+
+const TERMINAL_THEME = {
+  background: "#080808",
+  foreground: "#e6e6e6",
+  cursor: "#fab283",
+  cursorAccent: "#080808",
+  selectionBackground: "#3a3f4b",
+  black: "#1c1c1c",
+  red: "#e06c75",
+  green: "#98c379",
+  yellow: "#e5c07b",
+  blue: "#61afef",
+  magenta: "#c678dd",
+  cyan: "#56b6c2",
+  white: "#dcdfe4",
+  brightBlack: "#5c6370",
+  brightRed: "#ff7b86",
+  brightGreen: "#b5e890",
+  brightYellow: "#f5d38a",
+  brightBlue: "#82c4ff",
+  brightMagenta: "#dfa6f5",
+  brightCyan: "#7fd6e0",
+  brightWhite: "#ffffff",
+};
+
+/* Paleta de xterm por plantilla. Las claves siguen el nombre de cada tema
+   de THEMES para que el terminal acompañe al resto de la interfaz. */
+const TERMINAL_THEMES = {
+  default: TERMINAL_THEME,
+  matrix: {
+    background: "#000000",
+    foreground: "#d6ffd6",
+    cursor: "#00ff66",
+    cursorAccent: "#001a08",
+    selectionBackground: "#1f3a1f",
+    black: "#0a140a",
+    red: "#ff4d4d",
+    green: "#00ff66",
+    yellow: "#ffe066",
+    blue: "#4fc3f7",
+    magenta: "#b388ff",
+    cyan: "#35e0d0",
+    white: "#d6ffd6",
+    brightBlack: "#2d552d",
+    brightRed: "#ff8080",
+    brightGreen: "#6bffa3",
+    brightYellow: "#fff2a8",
+    brightBlue: "#7fd6ff",
+    brightMagenta: "#d1b3ff",
+    brightCyan: "#7ff0e6",
+    brightWhite: "#ffffff",
+  },
+  nord: {
+    background: "#2e3440",
+    foreground: "#d8dee9",
+    cursor: "#88c0d0",
+    cursorAccent: "#2e3440",
+    selectionBackground: "#434c5e",
+    black: "#3b4252",
+    red: "#bf616a",
+    green: "#a3be8c",
+    yellow: "#ebcb8b",
+    blue: "#81a1c1",
+    magenta: "#b48ead",
+    cyan: "#88c0d0",
+    white: "#e5e9f0",
+    brightBlack: "#4c566a",
+    brightRed: "#d08770",
+    brightGreen: "#a3be8c",
+    brightYellow: "#ebcb8b",
+    brightBlue: "#81a1c1",
+    brightMagenta: "#b48ead",
+    brightCyan: "#8fbcbb",
+    brightWhite: "#eceff4",
+  },
+  dracula: {
+    background: "#282a36",
+    foreground: "#f8f8f2",
+    cursor: "#bd93f9",
+    cursorAccent: "#282a36",
+    selectionBackground: "#44475a",
+    black: "#21222c",
+    red: "#ff5555",
+    green: "#50fa7b",
+    yellow: "#f1fa8c",
+    blue: "#bd93f9",
+    magenta: "#ff79c6",
+    cyan: "#8be9fd",
+    white: "#f8f8f2",
+    brightBlack: "#6272a4",
+    brightRed: "#ff6e6e",
+    brightGreen: "#69ff94",
+    brightYellow: "#ffffa5",
+    brightBlue: "#d6acff",
+    brightMagenta: "#ff92df",
+    brightCyan: "#a4ffff",
+    brightWhite: "#ffffff",
+  },
+  "solarized-light": {
+    background: "#fdf6e3",
+    foreground: "#657b83",
+    cursor: "#268bd2",
+    cursorAccent: "#fdf6e3",
+    selectionBackground: "#eee8d5",
+    black: "#073642",
+    red: "#dc322f",
+    green: "#859900",
+    yellow: "#b58900",
+    blue: "#268bd2",
+    magenta: "#d33682",
+    cyan: "#2aa198",
+    white: "#eee8d5",
+    brightBlack: "#002b36",
+    brightRed: "#cb4b16",
+    brightGreen: "#586e75",
+    brightYellow: "#657b83",
+    brightBlue: "#839496",
+    brightMagenta: "#6c71c4",
+    brightCyan: "#93a1a1",
+    brightWhite: "#fdf6e3",
+  },
+  gruvbox: {
+    background: "#1d2021",
+    foreground: "#ebdbb2",
+    cursor: "#fabd2f",
+    cursorAccent: "#1d2021",
+    selectionBackground: "#504945",
+    black: "#282828",
+    red: "#cc241d",
+    green: "#98971a",
+    yellow: "#d79921",
+    blue: "#458588",
+    magenta: "#b16286",
+    cyan: "#689d6a",
+    white: "#a89984",
+    brightBlack: "#928374",
+    brightRed: "#fb4934",
+    brightGreen: "#b8bb26",
+    brightYellow: "#fabd2f",
+    brightBlue: "#83a598",
+    brightMagenta: "#d3869b",
+    brightCyan: "#8ec07c",
+    brightWhite: "#ebdbb2",
+  },
+  "tokyo-night": {
+    background: "#1a1b26",
+    foreground: "#c0caf5",
+    cursor: "#7aa2f7",
+    cursorAccent: "#1a1b26",
+    selectionBackground: "#33467c",
+    black: "#15161e",
+    red: "#f7768e",
+    green: "#9ece6a",
+    yellow: "#e0af68",
+    blue: "#7aa2f7",
+    magenta: "#bb9af7",
+    cyan: "#7dcfff",
+    white: "#a9b1d6",
+    brightBlack: "#414868",
+    brightRed: "#f7768e",
+    brightGreen: "#9ece6a",
+    brightYellow: "#e0af68",
+    brightBlue: "#7aa2f7",
+    brightMagenta: "#bb9af7",
+    brightCyan: "#7dcfff",
+    brightWhite: "#c0caf5",
+  },
+  catppuccin: {
+    background: "#1e1e2e",
+    foreground: "#cdd6f4",
+    cursor: "#cba6f7",
+    cursorAccent: "#1e1e2e",
+    selectionBackground: "#585b70",
+    black: "#45475a",
+    red: "#f38ba8",
+    green: "#a6e3a1",
+    yellow: "#f9e2af",
+    blue: "#89b4fa",
+    magenta: "#f5c2e7",
+    cyan: "#94e2d5",
+    white: "#bac2de",
+    brightBlack: "#585b70",
+    brightRed: "#f38ba8",
+    brightGreen: "#a6e3a1",
+    brightYellow: "#f9e2af",
+    brightBlue: "#89b4fa",
+    brightMagenta: "#f5c2e7",
+    brightCyan: "#94e2d5",
+    brightWhite: "#a6adc8",
+  },
+};
+
+function terminalTheme(id = currentTheme()) {
+  return TERMINAL_THEMES[id] || TERMINAL_THEMES.default;
+}
+
+/* Aplica la paleta al terminal abierto y expone fondo/texto al CSS del marco. */
+function syncTerminalTheme() {
+  const palette = terminalTheme();
+  document.documentElement.style.setProperty("--term-bg", palette.background);
+  document.documentElement.style.setProperty("--term-fg", palette.foreground);
+  const terminal = state.terminal;
+  if (terminal && terminal.term) {
+    terminal.term.options.theme = palette;
+  }
+}
+
+function renderTerminal() {
+  const meta = state.data?.settings?.terminal || {};
+  const container = meta.container || state.data?.settings?.container || "rovska-kali";
+  const enabled = meta.enabled !== false;
+  return `
+  <section class="panel hero">
+    <div class="hero-main">
+      <div class="kicker">TERMINAL</div>
+      <h2>Shell dentro de <span class="mono">${esc(container)}</span></h2>
+      <div class="hero-sub">Sesión interactiva con las herramientas del contenedor. Los comandos manuales no se registran en el historial del panel. Los colores de <span class="mono">ls</span> siguen al tema y se aplican al abrir la sesión.</div>
+      <div class="hero-tags">
+        <span class="chip">contenedor <b>${esc(container)}</b></span>
+        <span class="chip">directorio <b>/data</b></span>
+        <span class="chip">estado <b id="trm-status">iniciando</b></span>
+        <span class="chip">límite <b>${meta.max_sessions || 4}</b></span>
+      </div>
+    </div>
+  </section>
+  <section class="panel terminal-card">
+    <div class="terminal-bar">
+      <span class="terminal-led" id="trm-led" aria-hidden="true"></span>
+      <span class="terminal-title mono">bash · ${esc(container)} · root</span>
+      <span class="terminal-token" id="trm-token-box" hidden><span>token</span><code id="trm-token"></code></span>
+      <div class="terminal-actions">
+        <button class="btn small" type="button" data-action="terminal-token">Copiar token</button>
+        <button class="btn small" type="button" data-action="terminal-new">Nueva sesión</button>
+        <button class="btn small danger" type="button" data-action="terminal-close">Cerrar</button>
+      </div>
+    </div>
+    ${enabled ? "" : `<div class="note" style="margin:0 0 10px;border-color:var(--crit)">${esc(meta.reason || "El terminal no está disponible")}</div>`}
+    <div class="terminal-host" id="trm-host">
+      <div class="terminal-placeholder">${enabled ? "Conectando con el contenedor…" : "Terminal deshabilitado"}</div>
+    </div>
+    <div class="terminal-foot"><span>Shell root en el contenedor · sin registro de sesión</span><span id="trm-hint">Ctrl+C / Ctrl+D funcionan como en una consola normal</span></div>
+  </section>`;
+}
+
+function setTerminalStatus(status, message = "") {
+  const terminal = state.terminal;
+  terminal.status = status;
+  terminal.error = message || "";
+  const label = document.getElementById("trm-status");
+  if (label) label.textContent = message || TERMINAL_LABELS[status] || status;
+  const led = document.getElementById("trm-led");
+  if (led) led.className = `terminal-led ${status}`;
+  const hint = document.getElementById("trm-hint");
+  if (hint && message) hint.textContent = message;
+}
+
+function updateTerminalToken(token) {
+  const box = document.getElementById("trm-token-box");
+  const code = document.getElementById("trm-token");
+  if (!box || !code) return;
+  box.hidden = !token;
+  code.textContent = token || "";
+}
+
+function fitTerminal() {
+  const terminal = state.terminal;
+  if (!terminal.fit || !terminal.term) return;
+  try {
+    terminal.fit.fit();
+  } catch (error) {
+    /* el contenedor puede estar oculto */
+  }
+}
+
+function queueTerminalInput(data) {
+  const terminal = state.terminal;
+  if (!terminal.session || !data) return;
+  terminal.pending += data;
+  if (terminal.pending.length >= 16384) {
+    flushTerminalInput();
+    return;
+  }
+  if (!terminal.timer) {
+    terminal.timer = setTimeout(flushTerminalInput, 12);
+  }
+}
+
+function flushTerminalInput() {
+  const terminal = state.terminal;
+  if (terminal.timer) {
+    clearTimeout(terminal.timer);
+    terminal.timer = null;
+  }
+  const chunk = terminal.pending;
+  terminal.pending = "";
+  if (!chunk || !terminal.session) return;
+  const sessionId = terminal.session.id;
+  const token = terminal.token;
+  for (let offset = 0; offset < chunk.length; offset += 32768) {
+    const part = chunk.slice(offset, offset + 32768);
+    terminal.chain = terminal.chain
+      .then(async () => {
+        if (!state.terminal.session || state.terminal.session.id !== sessionId) return;
+        try {
+          await fetch(`/api/terminal/${encodeURIComponent(sessionId)}/input`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-ROVSKA-Terminal": token },
+            body: JSON.stringify({ data: part }),
+            cache: "no-store",
+          });
+        } catch (error) {
+          setTerminalStatus("error", "no se pudo enviar la entrada al terminal");
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+async function postTerminal(action, body) {
+  const terminal = state.terminal;
+  if (!terminal.session) return;
+  try {
+    await fetch(`/api/terminal/${encodeURIComponent(terminal.session.id)}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-ROVSKA-Terminal": terminal.token },
+      body: JSON.stringify(body || {}),
+      cache: "no-store",
+    });
+  } catch (error) {
+    /* el SSE mostrará el estado final */
+  }
+}
+
+function openTerminalStream(replay) {
+  const terminal = state.terminal;
+  if (!terminal.session) return;
+  if (terminal.stream) {
+    terminal.stream.close();
+    terminal.stream = null;
+  }
+  const sessionId = terminal.session.id;
+  const token = terminal.token;
+  const stream = new EventSource(
+    `/api/terminal/${encodeURIComponent(sessionId)}/stream?token=${encodeURIComponent(token)}&replay=${replay ? 1 : 0}`,
+  );
+  terminal.stream = stream;
+  stream.onopen = () => {
+    terminal.retries = 0;
+    setTerminalStatus("active");
+  };
+  stream.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type === "data") terminal.term?.write(message.data);
+    } catch (error) {
+      /* mensaje no JSON: se ignora */
+    }
+  };
+  stream.addEventListener("end", (event) => {
+    let code = null;
+    try {
+      code = JSON.parse(event.data).code;
+    } catch (error) {
+      code = null;
+    }
+    stream.close();
+    if (terminal.stream === stream) terminal.stream = null;
+    terminal.session = null;
+    terminal.token = "";
+    terminal.pending = "";
+    updateTerminalToken("");
+    terminal.term?.write(
+      `\r\n\x1b[33m[sesión terminada${code !== null ? ` · código ${code}` : ""}]\x1b[0m\r\n`,
+    );
+    setTerminalStatus("closed", "sesión terminada");
+  });
+  stream.onerror = () => {
+    if (terminal.stream !== stream) return;
+    stream.close();
+    terminal.stream = null;
+    if (!terminal.session) return;
+    terminal.retries += 1;
+    if (terminal.retries > 3) {
+      setTerminalStatus("error", "sesión perdida; pulsa «Nueva sesión»");
+      terminal.session = null;
+      terminal.token = "";
+      updateTerminalToken("");
+      return;
+    }
+    setTerminalStatus("connecting", "reconectando…");
+    setTimeout(() => {
+      if (state.view === "terminal" && terminal.session && !terminal.stream) {
+        openTerminalStream(false);
+      }
+    }, 1000);
+  };
+}
+
+async function startTerminal() {
+  const terminal = state.terminal;
+  if (terminal.starting) {
+    terminal.restart = true;
+    return;
+  }
+  if (terminal.session) return;
+  const meta = state.data?.settings?.terminal || {};
+  const host = document.getElementById("trm-host");
+  if (!host) return;
+  if (meta.enabled === false) {
+    setTerminalStatus("error", meta.reason || "terminal no disponible");
+    host.innerHTML = `<div class="terminal-placeholder">${esc(meta.reason || "Terminal no disponible")}</div>`;
+    return;
+  }
+  if (!window.Terminal || !window.FitAddon) {
+    setTerminalStatus("error", "xterm.js no se ha cargado");
+    host.innerHTML = `<div class="terminal-placeholder">No se pudo cargar xterm.js.</div>`;
+    return;
+  }
+  terminal.starting = true;
+  setTerminalStatus("connecting");
+  host.innerHTML = "";
+  try {
+    const info = await api("/api/terminal", {
+      method: "POST",
+      body: JSON.stringify({ theme: currentTheme() }),
+    });
+    if (state.view !== "terminal" || !host.isConnected) {
+      // El usuario cambió de vista mientras se abría la sesión: se cierra
+      // enseguida para no dejar un shell huérfano en el contenedor.
+      fetch(
+        `/api/terminal/${encodeURIComponent(info.id)}/close?token=${encodeURIComponent(info.token)}`,
+        { method: "POST", keepalive: true },
+      ).catch(() => {});
+      return;
+    }
+    terminal.session = info;
+    terminal.token = info.token;
+    terminal.retries = 0;
+    updateTerminalToken(info.token);
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontSize: 13,
+      lineHeight: 1.15,
+      scrollback: 5000,
+      theme: terminalTheme(),
+    });
+    const fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    terminal.term = term;
+    terminal.fit = fit;
+    fit.fit();
+    term.focus();
+    term.onData((data) => queueTerminalInput(data));
+    term.onResize(({ cols, rows }) => {
+      if (cols > 0 && rows > 0) postTerminal("resize", { cols, rows });
+    });
+    openTerminalStream(true);
+    if (terminal.observer) terminal.observer.disconnect();
+    if (window.ResizeObserver) {
+      terminal.observer = new ResizeObserver(() => {
+        if (terminal.resizeTimer) clearTimeout(terminal.resizeTimer);
+        terminal.resizeTimer = setTimeout(fitTerminal, 80);
+      });
+      terminal.observer.observe(host);
+    }
+    setTerminalStatus("active");
+  } catch (error) {
+    if (terminal.session) await closeTerminal(true);
+    setTerminalStatus("error", error.message);
+    host.innerHTML = `<div class="terminal-placeholder">${esc(error.message)}</div>`;
+  } finally {
+    terminal.starting = false;
+    if (terminal.restart) {
+      terminal.restart = false;
+      if (state.view === "terminal" && !terminal.session) startTerminal();
+    }
+  }
+}
+
+async function closeTerminal(silent = false, beacon = false) {
+  const terminal = state.terminal;
+  if (terminal.closing) return;
+  terminal.closing = true;
+  if (terminal.timer) {
+    clearTimeout(terminal.timer);
+    terminal.timer = null;
+  }
+  if (terminal.resizeTimer) {
+    clearTimeout(terminal.resizeTimer);
+    terminal.resizeTimer = null;
+  }
+  const sessionId = terminal.session?.id;
+  const token = terminal.token;
+  if (terminal.stream) {
+    terminal.stream.close();
+    terminal.stream = null;
+  }
+  if (terminal.observer) {
+    terminal.observer.disconnect();
+    terminal.observer = null;
+  }
+  if (terminal.term) {
+    try {
+      terminal.term.dispose();
+    } catch (error) {
+      /* ya estaba destruido */
+    }
+    terminal.term = null;
+    terminal.fit = null;
+  }
+  if (sessionId && token) {
+    const url = `/api/terminal/${encodeURIComponent(sessionId)}/close?token=${encodeURIComponent(token)}`;
+    if (beacon && navigator.sendBeacon) navigator.sendBeacon(url);
+    else fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+  }
+  terminal.session = null;
+  terminal.token = "";
+  terminal.pending = "";
+  terminal.chain = Promise.resolve();
+  terminal.retries = 0;
+  updateTerminalToken("");
+  if (!silent) setTerminalStatus("closed");
+  terminal.closing = false;
+}
+
+async function copyTerminalToken() {
+  const token = state.terminal.token;
+  if (!token) {
+    toast("No hay token de terminal activo", true);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(token);
+    toast("Token del terminal copiado");
+  } catch (error) {
+    toast("No se pudo copiar el token", true);
+  }
+}
+
 /* ---------- render ---------- */
 
 function renderDetail() {
   const d = state.data;
   if (!d) {
     detail.innerHTML = `<div class="empty"><div class="glyph">▚</div><h2>ROVSKA</h2><p>Conectando con el servidor local…</p></div>`;
+    return;
+  }
+  if (state.view === "terminal") {
+    if (detail.dataset.view !== "terminal") {
+      stopIntegrationTimers();
+      detail.innerHTML = renderTerminal();
+      detail.dataset.view = "terminal";
+      startTerminal();
+    }
     return;
   }
   if (!INTEGRATION_VIEWS.has(state.view)) {
@@ -2786,6 +3369,9 @@ function renderNav() {
 }
 
 function render() {
+  if (state.view !== "terminal" && state.terminal.session && !state.terminal.closing) {
+    closeTerminal(true);
+  }
   renderNav();
   renderTopMeta();
   renderSidebar();
@@ -3308,6 +3894,32 @@ document.addEventListener("click", (event) => {
 });
 
 detail.addEventListener("click", (event) => {
+  const terminalAction = event.target.closest("[data-action^='terminal-']");
+  if (terminalAction) {
+    const action = terminalAction.dataset.action;
+    if (action === "terminal-new") {
+      closeTerminal(true).then(() => {
+        if (state.view !== "terminal") return;
+        detail.innerHTML = renderTerminal();
+        detail.dataset.view = "terminal";
+        startTerminal();
+      });
+      return;
+    }
+    if (action === "terminal-close") {
+      closeTerminal().then(() => {
+        const host = document.getElementById("trm-host");
+        if (host) {
+          host.innerHTML = `<div class="terminal-placeholder">Sesión cerrada. Pulsa «Nueva sesión» para abrir otra.</div>`;
+        }
+      });
+      return;
+    }
+    if (action === "terminal-token") {
+      copyTerminalToken();
+      return;
+    }
+  }
   const themePick = event.target.closest("[data-theme-pick]");
   if (themePick) {
     applyTheme(themePick.dataset.themePick);
@@ -3546,7 +4158,7 @@ document.addEventListener("keydown", (event) => {
 /* ---------- hash y arranque ---------- */
 
 const VIEW_IDS = new Set([
-  "overview", "operations", "tasks", "attack", "frameworks",
+  "overview", "operations", "tasks", "terminal", "attack", "frameworks",
   "compare", "reports", "settings", "evidence", "netmap", "librenms",
 ]);
 
@@ -3582,6 +4194,9 @@ loadTheme();
 loadLayout();
 render();
 load(true).then(() => loadTasks());
+window.addEventListener("beforeunload", () => {
+  if (state.terminal.session) closeTerminal(true, true);
+});
 setInterval(() => {
   if (document.hidden || !modal.hidden) return;
   const tag = (document.activeElement?.tagName || "").toLowerCase();
