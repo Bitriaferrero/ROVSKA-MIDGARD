@@ -39,9 +39,9 @@ PROFILES: dict[str, dict] = {
     },
     "quick": {
         "label": "Rápido",
-        "description": "Top-1000 + puertos curados, versiones, scripts seguros y sonda HTTP.",
+        "description": "Top-1000 + puertos curados, versiones, scripts seguros, CVEs (Vulners) y sonda HTTP.",
         "nmap_profile": "quick",
-        "tools": ["arp_scan", "nmap", "http_probe"],
+        "tools": ["arp_scan", "nmap", "vulners", "http_probe"],
     },
     "full": {
         "label": "Completo",
@@ -65,10 +65,10 @@ PROFILES: dict[str, dict] = {
     },
     "deep": {
         "label": "Profundo",
-        "description": "Cadena completa de auditoría: red, web, infraestructura y exploits públicos.",
+        "description": "Cadena completa de auditoría: red, web, infraestructura, CVEs (Vulners) y exploits públicos.",
         "nmap_profile": "quick",
         "tools": [
-            "arp_scan", "nmap", "http_probe", "whatweb", "nikto", "nuclei",
+            "arp_scan", "nmap", "vulners", "http_probe", "whatweb", "nikto", "nuclei",
             "testssl", "web_fuzz", "ssh_audit", "smb", "snmp", "dns", "searchsploit",
         ],
     },
@@ -80,6 +80,19 @@ PROFILES: dict[str, dict] = {
         "requires_attack": True,
     },
 }
+
+
+def _tool_detail(meta: dict) -> str:
+    """Resumen legible de los metadatos relevantes de una herramienta."""
+    vulners = (meta or {}).get("vulners") if isinstance(meta, dict) else None
+    if not isinstance(vulners, dict):
+        return ""
+    return (
+        f"{vulners.get('api_queries', 0)} consulta(s) API · "
+        f"{vulners.get('cache_hits', 0)} desde caché · "
+        f"{vulners.get('failed_queries', 0)} fallida(s) · "
+        f"{vulners.get('unconsulted_services', 0)} servicio(s) sin consultar"
+    )
 
 
 def _apply_snmp_meta(hosts_map: dict[str, Host], meta: dict) -> None:
@@ -229,6 +242,7 @@ def run_scan(
     runner = get_runner(settings)
     workdir = runner.workdir(operation_id)
     hosts_map: dict[str, Host] = {}
+    discovered_ports: dict[str, list[int]] = {}
     tool_findings = []
     tool_good: list[str] = []
     tool_summary: list[dict] = []
@@ -259,6 +273,16 @@ def run_scan(
             tool_options.setdefault("nmap_profile", config.get("nmap_profile", "quick"))
             if config.get("nmap_ports"):
                 tool_options.setdefault("nmap_ports", config["nmap_ports"])
+            if profile == "full":
+                # En `full` masscan descubre puertos y nmap solo valida esos.
+                # Si masscan falla o no está, nmap cae a `-p-` sin cambios.
+                tool_options.setdefault("use_masscan", True)
+                tool_options.setdefault("masscan_rate", 1000)
+            if tool_name == "nmap" and discovered_ports:
+                tool_options.setdefault(
+                    "host_ports",
+                    {ip: list(ports) for ip, ports in discovered_ports.items()},
+                )
             if profile == "attack":
                 tool_options.setdefault("authorization", authorization)
 
@@ -299,9 +323,20 @@ def run_scan(
                     {"tool": tool_name, "status": "error", "duration": round(duration, 2), "error": str(exc)}
                 )
                 db.execute(
-                    "INSERT INTO tool_runs (id, scan_id, operation_id, tool, argv_json, started_at, finished_at, exit_code, error) "
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
-                    (run_id, scan_id, operation_id, tool_name, "[]", db.utc_now(), db.utc_now(), -1, str(exc)),
+                    "INSERT INTO tool_runs (id, scan_id, operation_id, tool, argv_json, started_at, finished_at, exit_code, meta_json, error) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        run_id,
+                        scan_id,
+                        operation_id,
+                        tool_name,
+                        "[]",
+                        db.utc_now(),
+                        db.utc_now(),
+                        -1,
+                        "{}",
+                        str(exc),
+                    ),
                 )
                 continue
             duration = time.monotonic() - started_tool
@@ -314,25 +349,52 @@ def run_scan(
 
             _merge_hosts(hosts_map, result.hosts)
             _apply_snmp_meta(hosts_map, result.meta)
+            if tool_name == "masscan" and result.ok and not result.skipped:
+                discovered_ports = {
+                    host.ip: sorted(
+                        {
+                            port.port
+                            for port in host.ports
+                            if port.proto == "tcp" and port.state == "open"
+                        }
+                    )
+                    for host in result.hosts
+                }
+                discovered_ports = {
+                    ip: ports for ip, ports in discovered_ports.items() if ports
+                }
+            # Persistencia incremental: el panel puede ver hosts/puertos
+            # mientras el escaneo sigue con las siguientes fases.
+            if result.hosts:
+                try:
+                    _persist_hosts(scan_id, list(hosts_map.values()))
+                except Exception as exc:  # noqa: BLE001 - no romper el escaneo
+                    log(f"{tool_name}: persistencia parcial fallida: {exc}", "warn")
             tool_findings.extend(result.findings)
             tool_good.extend(result.good)
             for raw_path in result.raw:
                 _record_evidence(raw_path, operation_id, scan_id)
 
             status = "skipped" if result.skipped else ("ok" if result.ok else "error")
+            detail = _tool_detail(result.meta)
             tool_summary.append(
                 {
                     "tool": tool_name,
                     "status": status,
                     "duration": round(duration, 2),
                     "error": result.error,
+                    "detail": detail,
                     "hosts": len(result.hosts),
                     "findings": len(result.findings),
                 }
             )
+            try:
+                meta_json = db.json_dumps(result.meta)
+            except (TypeError, ValueError):
+                meta_json = "{}"
             db.execute(
-                "INSERT INTO tool_runs (id, scan_id, operation_id, tool, argv_json, started_at, finished_at, exit_code, output_path, parsed, error) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO tool_runs (id, scan_id, operation_id, tool, argv_json, started_at, finished_at, exit_code, output_path, parsed, meta_json, error) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     run_id,
                     scan_id,
@@ -344,6 +406,7 @@ def run_scan(
                     0 if result.ok else 1,
                     "",
                     1,
+                    meta_json,
                     result.error,
                 ),
             )
@@ -394,7 +457,9 @@ def run_scan(
             f"Escaneo completado: {len(hosts)} hosts, {len(findings)} hallazgos, riesgo {risk['score']}",
             "done",
         )
-        paths = report.write_reports(scan_id)
+        # El PDF se renderiza bajo demanda desde Informes: alargar el final
+        # del escaneo con WeasyPrint no aporta nada al operador.
+        paths = report.write_reports(scan_id, include_pdf=False)
         stats["reports"] = paths
         with db.tx() as conn:
             conn.execute("UPDATE scans SET stats_json=? WHERE id=?", (db.json_dumps(stats), scan_id))
@@ -433,7 +498,7 @@ def run_scan(
         raise
 
 
-def _persist_results(scan_id: str, hosts: list[Host], findings, good: list[str]) -> None:
+def _host_port_rows(scan_id: str, hosts: list[Host]) -> tuple[list[tuple], list[tuple]]:
     host_rows = []
     port_rows = []
     for host in hosts:
@@ -467,6 +532,33 @@ def _persist_results(scan_id: str, hosts: list[Host], findings, good: list[str])
                     db.json_dumps(port.scripts),
                 )
             )
+    return host_rows, port_rows
+
+
+def _persist_hosts(scan_id: str, hosts: list[Host]) -> None:
+    """Guarda hosts/puertos sin tocar hallazgos, para ver avance en vivo."""
+    host_rows, port_rows = _host_port_rows(scan_id, hosts)
+    with db.tx() as conn:
+        conn.executemany(
+            "INSERT INTO hosts (scan_id, ip, mac, vendor, hostnames_json, os, type, risk, extra_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(scan_id, ip) DO UPDATE SET "
+            "mac=excluded.mac, vendor=excluded.vendor, hostnames_json=excluded.hostnames_json, "
+            "os=excluded.os, type=excluded.type, risk=excluded.risk, extra_json=excluded.extra_json",
+            host_rows,
+        )
+        conn.executemany(
+            "INSERT INTO ports (scan_id, ip, port, proto, state, service, product, version, extrainfo, scripts_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(scan_id, ip, port, proto) DO UPDATE SET "
+            "state=excluded.state, service=excluded.service, product=excluded.product, "
+            "version=excluded.version, extrainfo=excluded.extrainfo, scripts_json=excluded.scripts_json",
+            port_rows,
+        )
+
+
+def _persist_results(scan_id: str, hosts: list[Host], findings, good: list[str]) -> None:
+    host_rows, port_rows = _host_port_rows(scan_id, hosts)
     finding_rows = []
     for finding in findings:
         finding_rows.append(

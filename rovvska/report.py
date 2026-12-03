@@ -129,6 +129,7 @@ def load_tool_runs(scan_id: str) -> list[dict]:
     rows = query("SELECT * FROM tool_runs WHERE scan_id=? ORDER BY started_at", (scan_id,))
     for row in rows:
         row["argv"] = json_loads(row.pop("argv_json", "[]"), [])
+        row["meta"] = json_loads(row.pop("meta_json", "{}"), {})
     return rows
 
 

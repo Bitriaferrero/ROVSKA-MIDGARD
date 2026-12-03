@@ -66,6 +66,7 @@ class Port:
     product: str = ""
     version: str = ""
     extrainfo: str = ""
+    cpe: list[str] = field(default_factory=list)
     scripts: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -85,6 +86,7 @@ class Port:
             "product": self.product,
             "version": self.version,
             "extrainfo": self.extrainfo,
+            "cpe": list(self.cpe),
             "service_str": self.service_str or self.service,
             "scripts": dict(self.scripts),
         }
@@ -112,6 +114,7 @@ class Host:
                 existing.product = port.product or existing.product
                 existing.version = port.version or existing.version
                 existing.extrainfo = port.extrainfo or existing.extrainfo
+                existing.cpe = _unique(existing.cpe + list(port.cpe or []))
                 existing.scripts.update(port.scripts or {})
                 return
         self.ports.append(port)

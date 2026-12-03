@@ -180,12 +180,62 @@ de evidencia en el **Panel**.
 | Perfil | Qué hace |
 | --- | --- |
 | `discovery` | Hosts activos, MAC/fabricante y nombres. Sin puertos. |
-| `quick` | Top-1000 + puertos curados, versiones, scripts seguros y sonda HTTP. |
-| `full` | Los 65535 puertos TCP y detección de versiones. |
+| `quick` | Top-1000 + puertos curados, versiones, scripts seguros, CVEs de Vulners y sonda HTTP. |
+| `full` | Masscan descubre los 65535 puertos TCP y nmap solo valida los abiertos con versiones/scripts. |
 | `web` | WhatWeb, Nikto, Nuclei, testssl.sh y ffuf. |
 | `infra` | SSH, SMB, SNMP, DNS y servicios de gestión. |
-| `deep` | Cadena completa: red, web, infraestructura y búsqueda de exploits públicos. |
+| `deep` | Cadena completa: red, web, infraestructura, CVEs de Vulners y búsqueda de exploits públicos. |
 | `attack` | Añade Hydra/Metasploit; **siempre dry-run** salvo autorización explícita. |
+
+### Rendimiento y robustez
+
+- **`full` sin duplicar el barrido**: `masscan` (1000 pps por defecto) descubre
+  los puertos abiertos y nmap hace una única pasada global de versiones/scripts
+  sobre la unión de esos puertos. Ya no se ejecuta `nmap -p-` después de
+  masscan. Si masscan no está, falla o no devuelve puertos, nmap conserva el
+  barrido completo como respaldo.
+- **Reintentos por host**: para los hosts con puertos descubiertos pero sin
+  versión, nmap repite solo esos puertos con `--max-retries 1`, `--max-rate`
+  bajo, `--version-light` y sin `-O`. El presupuesto se controla con
+  `nmap_retry_hosts` (16), `nmap_retry_timeout` (90 s por host) y
+  `nmap_retry_budget` (240 s en total).
+- **`-O` acotado**: la detección de SO solo se pide para hosts con puertos
+  abiertos; los hosts sin puertos se comprueban sin `-O`.
+- **Sin puertos repetidos en `quick`**: la pasada top-1000 excluye los puertos
+  curados y la pasada curada los cubre completos.
+- **Persistencia incremental**: hosts y puertos se guardan después de cada
+  fase, de modo que el panel muestra avance aunque el escaneo siga en curso.
+  Los hallazgos y el análisis final se guardan al terminar.
+- **PDF bajo demanda**: el escaneo genera JSON, XML, HTML, SARIF y CSV; el PDF
+  se renderiza desde **Informes** (`POST /api/reports`) cuando el operador lo
+  pide, sin alargar el cierre del escaneo.
+
+### CVEs con Vulners
+
+`quick` y `deep` consultan la API de Vulners (la misma que usa `vulners.nse`)
+para los servicios con CPE o producto+versión detectados por nmap. La consulta
+prioriza el CPE y, si no hay coincidencias, prueba producto+versión. También
+incluye alias conocidos (por ejemplo, `MikroTik …` → `RouterOS`) para no perder
+CVEs por el nombre que usa nmap. La
+severidad sale del CVSS (≥9 CRÍTICO, ≥7 ALTO, ≥4 MEDIO, >0 BAJO); la presencia
+de exploits públicos se usa como desempate y se marca con la etiqueta
+`exploit-publico`. Los hallazgos son orientativos: confianza **media** y
+etiqueta `posible`.
+
+- **Caché** en SQLite por CPE/producto+versión, 14 días por defecto. También se
+  cachean las respuestas sin coincidencias.
+- **Deduplicación** dentro del escaneo: dos hosts con el mismo servicio hacen
+  una sola consulta.
+- **Presupuesto**: 60 consultas y 90 s por herramienta (configurable con las
+  opciones `vulners_max_queries`, `vulners_budget`, `vulners_timeout`,
+  `vulners_min_cvss`, `vulners_cache_days` y `vulners_max_cves`).
+- **Privacidad**: solo se envían el nombre y la versión del producto (o el
+  CPE), nunca IPs ni datos internos. Se puede desactivar con
+  `vulners_enabled: false` en las opciones del escaneo.
+- **Estado honesto**: si hay 403/429/timeout o se agota el presupuesto, el
+  resultado dice **«CVEs no consultadas»** y se registra en `tool_runs`; nunca
+  se presenta un fallo de consulta como «sin CVEs». El detalle (consultas a la
+  API, aciertos de caché y fallos) queda en `meta_json` y en `vulners.json`.
 
 ---
 
@@ -298,7 +348,8 @@ disponible, cae a un plan determinista.
 
 ## Informes
 
-Cada escaneo genera seis ficheros en `data/reports/`:
+Cada escaneo genera JSON, XML, HTML, SARIF y CSV en `data/reports/`. El PDF se
+añade bajo demanda desde **Informes**:
 
 | Formato | Uso |
 | --- | --- |

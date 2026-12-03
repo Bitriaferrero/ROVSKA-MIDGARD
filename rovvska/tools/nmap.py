@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -44,6 +46,13 @@ CURATED_PORTS = (
     "9200,9221,9300,9443,10000,10250,11211,15672,27017,50000"
 )
 
+# Reintentos suaves: solo para hosts a los que masscan les vio puertos pero
+# nmap no consiguió versión. Nunca usan -O ni scripts y tienen presupuesto.
+RETRY_MAX_HOSTS = 16
+RETRY_HOST_TIMEOUT = 90
+RETRY_TOTAL_BUDGET = 240
+RETRY_MAX_RATE = 200
+
 
 class NmapTool(Tool):
     spec = ToolSpec(
@@ -63,6 +72,7 @@ class NmapTool(Tool):
         options = ctx.options or {}
         nmap_profile = options.get("nmap_profile", "quick")
         os_detection = bool(options.get("os_detection", True))
+        host_ports = self._host_ports(options)
         result = ToolResult(tool=self.name)
 
         if nmap_profile == "discovery":
@@ -89,9 +99,16 @@ class NmapTool(Tool):
 
         if explicit_ports:
             self._scan(ctx, result, ["-p", explicit_ports], "ports", scripts, os_detection=os_detection)
+        elif nmap_profile == "full" and host_ports:
+            # masscan ya ha descubierto los puertos abiertos: nmap solo hace
+            # versiones/scripts sobre esa unión y reintenta por host lo que
+            # falte. Evita repetir el barrido completo con `-p-`.
+            self._full_from_masscan(ctx, result, host_ports, scripts, os_detection=os_detection)
         elif nmap_profile == "full":
             self._scan(ctx, result, ["-p-"], "full", scripts, os_detection=os_detection)
         else:
+            # La pasada top-1000 excluye los puertos curados para no repetir
+            # sondeos; la pasada curada los cubre completos.
             self._scan(
                 ctx,
                 result,
@@ -99,6 +116,7 @@ class NmapTool(Tool):
                 "top",
                 scripts,
                 os_detection=os_detection,
+                exclude_ports=CURATED_PORTS,
             )
             # Los puertos de gestión/LAN no suelen estar en el top-1000.
             # La detección de SO ya se hizo en la pasada anterior.
@@ -246,42 +264,212 @@ class NmapTool(Tool):
         *,
         os_detection: bool = True,
         udp: bool = False,
+        exclude_ports: str = "",
+        targets: list[str] | None = None,
+        retry: bool = False,
+        timeout: int | None = None,
     ) -> None:
-        out = ctx.path(f"nmap_{label}.xml")
+        safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", label) or "scan"
+        out = ctx.path(f"nmap_{safe_label}.xml")
         if udp:
             scan_type = "-sU"
         else:
             scan_type = "-sS" if ctx.runner.name == "docker" else "-sT"
-        argv = [
-            "nmap",
-            scan_type,
-            "-Pn",
-            "-n",
-            "-T4",
-            "--max-retries",
-            "2",
-            "--host-timeout",
-            "10m",
-        ]
-        if not udp:
-            argv += ["--min-rate", "100", "--max-rate", "1000"]
+        if retry:
+            # Reintento por host: pocas concesiones, sin scripts y con un
+            # presupuesto explícito para no alargar el escaneo.
+            host_timeout = max(10, int(timeout or RETRY_HOST_TIMEOUT) - 10)
+            argv = [
+                "nmap",
+                scan_type,
+                "-Pn",
+                "-n",
+                "-T4",
+                "--max-retries",
+                "1",
+                "--host-timeout",
+                f"{host_timeout}s",
+                "--max-rate",
+                str(RETRY_MAX_RATE),
+            ]
+        else:
+            argv = [
+                "nmap",
+                scan_type,
+                "-Pn",
+                "-n",
+                "-T4",
+                "--max-retries",
+                "2",
+                "--host-timeout",
+                "10m",
+            ]
+            if not udp:
+                argv += ["--min-rate", "100", "--max-rate", "1000"]
         argv += [
             *port_args,
             "-sV",
             "--version-light",
             "--version-intensity",
-            "2" if udp else "5",
+            "2" if (udp or retry) else "5",
         ]
-        if scripts and not udp:
+        if exclude_ports and not udp and not retry:
+            argv += ["--exclude-ports", exclude_ports]
+        if scripts and not udp and not retry:
             argv += ["--script", ",".join(scripts), "--script-timeout", "45s"]
         # `-O` necesita root dentro del contenedor (o root local). En local sin
-        # privilegios se omite para no romper el escaneo.
+        # privilegios se omite para no romper el escaneo. Nunca se usa en los
+        # reintentos ni en hosts sin puertos abiertos (se pasan como targets).
         privileged = ctx.runner.name == "docker" or getattr(os, "geteuid", lambda: -1)() == 0
-        if os_detection and not udp and privileged:
+        if os_detection and not udp and not retry and privileged:
             argv += ["-O", "--osscan-guess"]
-        argv += ["-oX", out.name, *self._scan_targets(ctx)]
-        cmd = ctx.run(argv, timeout=ctx.timeout)
+        scan_targets = list(targets) if targets is not None else self._scan_targets(ctx)
+        if not scan_targets:
+            return
+        argv += ["-oX", out.name, *scan_targets]
+        cmd = ctx.run(argv, timeout=timeout or ctx.timeout)
         self._parse(ctx, out, result, cmd.returncode, cmd.output)
+
+    def _host_ports(self, options: dict) -> dict[str, list[int]]:
+        """Normaliza el mapa IP → puertos abiertos descubiertos por masscan."""
+        raw = options.get("host_ports")
+        if not isinstance(raw, dict):
+            return {}
+        normalized: dict[str, list[int]] = {}
+        for ip, ports in raw.items():
+            if not isinstance(ports, (list, tuple, set)):
+                continue
+            values: set[int] = set()
+            for number in ports:
+                try:
+                    value = int(number)
+                except (TypeError, ValueError):
+                    continue
+                if 0 < value < 65536:
+                    values.add(value)
+            if values:
+                normalized[str(ip)] = sorted(values)
+        return normalized
+
+    def _full_from_masscan(
+        self,
+        ctx: ToolContext,
+        result: ToolResult,
+        host_ports: dict[str, list[int]],
+        scripts: list[str],
+        *,
+        os_detection: bool,
+    ) -> None:
+        """Pasada global sobre la unión de puertos de masscan + reintentos."""
+        targets = self._scan_targets(ctx)
+        known = [ip for ip in targets if host_ports.get(ip)]
+        unknown = [ip for ip in targets if not host_ports.get(ip)]
+        union = sorted({number for ip in known for number in host_ports.get(ip, [])})
+        if not union:
+            ctx.warn("nmap: masscan no devolvió puertos; se usa el barrido completo -p-")
+            self._scan(ctx, result, ["-p-"], "full", scripts, os_detection=os_detection)
+            return
+
+        ports_arg = ",".join(str(number) for number in union)
+        ctx.info(
+            f"nmap: {len(union)} puerto(s) abiertos por masscan en {len(known)} host(s); "
+            "pasada global de versiones sin repetir -p-"
+        )
+        self._scan(
+            ctx,
+            result,
+            ["-p", ports_arg],
+            "masscan",
+            scripts,
+            os_detection=os_detection,
+            targets=known,
+        )
+        if unknown:
+            # Hosts que masscan no vio con puertos: se comprueban solo contra
+            # la unión (barata) y sin -O para no gastar detección de SO.
+            self._scan(
+                ctx,
+                result,
+                ["-p", ports_arg],
+                "masscan_rest",
+                [],
+                os_detection=False,
+                targets=unknown,
+            )
+        self._retry_missing(ctx, result, host_ports)
+
+    def _retry_missing(
+        self,
+        ctx: ToolContext,
+        result: ToolResult,
+        host_ports: dict[str, list[int]],
+    ) -> None:
+        """Reintenta por host los puertos que quedaron sin versión."""
+        options = ctx.options or {}
+        try:
+            max_hosts = max(0, int(options.get("nmap_retry_hosts", RETRY_MAX_HOSTS)))
+            host_timeout = max(20, int(options.get("nmap_retry_timeout", RETRY_HOST_TIMEOUT)))
+            budget = max(0, int(options.get("nmap_retry_budget", RETRY_TOTAL_BUDGET)))
+        except (TypeError, ValueError):
+            max_hosts, host_timeout, budget = RETRY_MAX_HOSTS, RETRY_HOST_TIMEOUT, RETRY_TOTAL_BUDGET
+        if not max_hosts or not budget:
+            return
+
+        parsed = {host.ip: host for host in result.hosts}
+        pending: list[tuple[str, list[int]]] = []
+        for ip, ports in host_ports.items():
+            host = parsed.get(ip)
+            missing: list[int] = []
+            for number in ports:
+                port = next(
+                    (
+                        item
+                        for item in (host.ports if host else [])
+                        if item.port == number and item.proto == "tcp"
+                    ),
+                    None,
+                )
+                if port is None or not (port.product or port.version):
+                    missing.append(number)
+            if missing:
+                pending.append((ip, missing))
+        if not pending:
+            return
+        if len(pending) > max_hosts:
+            ctx.warn(
+                f"nmap: {len(pending)} host(s) con datos incompletos; "
+                f"se reintentarán {max_hosts} por presupuesto"
+            )
+            pending = pending[:max_hosts]
+
+        spent = 0.0
+        retried = 0
+        for ip, ports in pending:
+            remaining = int(budget - spent)
+            if remaining < 15:
+                # Menos de 15 s no permiten un intento útil: no lo iniciamos.
+                ctx.warn("nmap: presupuesto de reintentos agotado")
+                break
+            timeout = min(host_timeout, remaining)
+            started = time.monotonic()
+            self._scan(
+                ctx,
+                result,
+                ["-p", ",".join(str(number) for number in ports)],
+                f"retry_{ip}",
+                [],
+                os_detection=False,
+                targets=[ip],
+                retry=True,
+                timeout=timeout,
+            )
+            spent += time.monotonic() - started
+            retried += 1
+        if retried:
+            ctx.info(
+                f"nmap: reintento suave en {retried} host(s) · "
+                f"{spent:.1f}s de {budget}s de presupuesto"
+            )
 
     # -- parser --------------------------------------------------------
 
@@ -358,6 +546,11 @@ class NmapTool(Tool):
                     port.product = service_el.get("product", "")
                     port.version = service_el.get("version", "")
                     port.extrainfo = service_el.get("extrainfo", "")
+                    port.cpe = [
+                        cpe.text.strip()
+                        for cpe in service_el.findall("cpe")
+                        if cpe.text and cpe.text.strip()
+                    ]
                 for script_el in port_el.findall("script"):
                     script_id = script_el.get("id", "")
                     if script_id:

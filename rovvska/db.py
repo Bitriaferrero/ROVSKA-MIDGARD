@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from typing import Any, Iterator
 from .config import SETTINGS
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _LOCK = threading.RLock()
 
 
@@ -118,7 +119,15 @@ CREATE TABLE IF NOT EXISTS tool_runs (
     exit_code    INTEGER,
     output_path  TEXT NOT NULL DEFAULT '',
     parsed       INTEGER NOT NULL DEFAULT 0,
+    meta_json    TEXT NOT NULL DEFAULT '{}',
     error        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS vulners_cache (
+    cache_key    TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    fetched_at   REAL NOT NULL,
+    updated_at   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -213,7 +222,15 @@ def tx() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with tx() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Migraciones aditivas sobre bases creadas con esquemas anteriores."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tool_runs)")}
+    if "meta_json" not in columns:
+        conn.execute("ALTER TABLE tool_runs ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
 
 
 def execute(sql: str, params: tuple | list = ()) -> int:
@@ -274,6 +291,55 @@ def events_since(
         f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id ASC LIMIT ?",
         params,
     )
+
+
+# --- caché de Vulners ------------------------------------------------------
+
+
+def vulners_cache_get(cache_key: str, ttl_days: float = 14.0) -> list[dict] | None:
+    """Devuelve los boletines cacheados, o ``None`` si no hay o caducaron."""
+    if ttl_days <= 0:
+        return None
+    row = query_one(
+        "SELECT payload_json, fetched_at FROM vulners_cache WHERE cache_key=?",
+        (cache_key,),
+    )
+    if not row:
+        return None
+    try:
+        age = time.time() - float(row["fetched_at"])
+    except (TypeError, ValueError):
+        return None
+    if age > ttl_days * 86400:
+        return None
+    payload = json_loads(row["payload_json"], {})
+    if not isinstance(payload, dict):
+        return None
+    bulletins = payload.get("bulletins")
+    return bulletins if isinstance(bulletins, list) else []
+
+
+def vulners_cache_put(cache_key: str, bulletins: list[dict]) -> None:
+    """Guarda una respuesta (incluso vacía) para no repetir la consulta."""
+    with tx() as conn:
+        conn.execute(
+            "INSERT INTO vulners_cache (cache_key, payload_json, fetched_at, updated_at) "
+            "VALUES (?,?,?,?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET "
+            "payload_json=excluded.payload_json, fetched_at=excluded.fetched_at, "
+            "updated_at=excluded.updated_at",
+            (
+                cache_key,
+                json_dumps({"bulletins": bulletins}),
+                time.time(),
+                utc_now(),
+            ),
+        )
+
+
+def vulners_cache_clear() -> int:
+    with tx() as conn:
+        return int(conn.execute("DELETE FROM vulners_cache").rowcount)
 
 
 # --- anotaciones (compatibles con OVERSEER) --------------------------------

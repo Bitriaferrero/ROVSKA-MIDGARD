@@ -275,33 +275,46 @@ def _cwe(finding: Finding) -> list[str]:
 
 
 def enrich(finding: Finding) -> dict:
-    """Devuelve y asigna el bloque de marcos de un hallazgo."""
-    if finding.frameworks:
-        return finding.frameworks
+    """Devuelve y asigna el bloque de marcos de un hallazgo.
+
+    Es aditivo: conserva las claves que ya haya puesto una herramienta (por
+    ejemplo, el detalle de Vulners) y solo calcula las que falten.
+    """
+    data = finding.frameworks if isinstance(finding.frameworks, dict) else {}
+    if all(key in data for key in ("ptes", "osstmm", "owasp", "cwe")):
+        return data
     ptes = _ptes_phase(finding)
     channel, module = _osstmm(finding)
     top10, wstg = _owasp(finding)
     cwe = _cwe(finding)
     if not finding.cwe:
         finding.cwe = cwe
-    finding.frameworks = {
-        "ptes": {
+    data.setdefault(
+        "ptes",
+        {
             "phase": ptes,
             "name": next((name for pid, name, _ in PTES_PHASES if pid == ptes), ptes),
         },
-        "osstmm": {
+    )
+    data.setdefault(
+        "osstmm",
+        {
             "channel": channel,
             "module": module,
             "name": OSSTMM_MODULES.get(module, module),
         },
-        "owasp": {
+    )
+    data.setdefault(
+        "owasp",
+        {
             "top10": top10,
             "top10_names": [OWASP_TOP10.get(item, item) for item in top10],
             "wstg": wstg,
         },
-        "cwe": cwe,
-    }
-    return finding.frameworks
+    )
+    data.setdefault("cwe", cwe)
+    finding.frameworks = data
+    return data
 
 
 def summary(findings: list[Finding]) -> dict:

@@ -148,7 +148,9 @@ class NmapTests(unittest.TestCase):
     <ports>
       <port protocol="tcp" portid="22">
         <state state="open"/>
-        <service name="ssh" product="OpenSSH" version="8.2p1"/>
+        <service name="ssh" product="OpenSSH" version="8.2p1">
+          <cpe>cpe:/a:openbsd:openssh:8.2p1</cpe>
+        </service>
       </port>
     </ports>
     <os><osmatch name="Linux 5.0 - 5.4" accuracy="95"/></os>
@@ -168,6 +170,13 @@ class NmapTests(unittest.TestCase):
         argv = runner.calls[0]
         self.assertIn("-O", argv)
         self.assertIn("--osscan-guess", argv)
+
+    def test_service_cpe_is_preserved(self) -> None:
+        runner = FakeRunner(files={"nmap_ports.xml": self.XML}, name="docker")
+        result = NmapTool().run(_ctx(runner, [Host(ip="10.0.0.5")], {"nmap_ports": "22"}))
+        self.assertTrue(result.ok)
+        port = result.hosts[0].ports[0]
+        self.assertEqual(port.cpe, ["cpe:/a:openbsd:openssh:8.2p1"])
 
     def test_os_detection_can_be_disabled(self) -> None:
         runner = self._scan({"nmap_ports": "22,80", "os_detection": False})
@@ -242,6 +251,79 @@ class NmapTests(unittest.TestCase):
         self.assertIn("-sU", snmp_argv)
         self.assertEqual(snmp_argv[snmp_argv.index("-p") + 1], "161")
         self.assertNotIn("-O", snmp_argv)
+
+    def test_full_uses_masscan_union_without_duplicating_full_sweep(self) -> None:
+        runner = FakeRunner(files={"nmap_masscan.xml": self.XML}, name="docker")
+        hosts = [Host(ip="10.0.0.5"), Host(ip="10.0.0.9")]
+        NmapTool().run(
+            _ctx(
+                runner,
+                hosts,
+                {
+                    "nmap_profile": "full",
+                    "host_ports": {"10.0.0.5": [22, 80], "10.0.0.9": [443]},
+                    "nmap_retry_hosts": 0,
+                },
+                target="10.0.0.0/24",
+            )
+        )
+        self.assertEqual(len(runner.calls), 1)
+        argv = runner.calls[0]
+        self.assertNotIn("-p-", argv)
+        self.assertEqual(argv[argv.index("-p") + 1], "22,80,443")
+        self.assertIn("-O", argv)
+        self.assertIn("10.0.0.5", argv)
+        self.assertIn("10.0.0.9", argv)
+
+    def test_full_retries_missing_ports_softly_without_os_detection(self) -> None:
+        # La unión incluye 80 y 443, pero el XML solo trae 22 abierto: ambos
+        # hosts quedan incompletos y se reintentan por separado.
+        runner = FakeRunner(files={"nmap_masscan.xml": self.XML}, name="docker")
+        hosts = [Host(ip="10.0.0.5"), Host(ip="10.0.0.9")]
+        NmapTool().run(
+            _ctx(
+                runner,
+                hosts,
+                {
+                    "nmap_profile": "full",
+                    "host_ports": {"10.0.0.5": [22, 80], "10.0.0.9": [443]},
+                    "nmap_retry_hosts": 1,
+                },
+                target="10.0.0.0/24",
+            )
+        )
+        retries = [argv for argv in runner.calls[1:] if "--max-retries" in argv and "1" in argv]
+        self.assertEqual(len(retries), 1)
+        retry = retries[0]
+        self.assertNotIn("-O", retry)
+        self.assertIn("--max-rate", retry)
+        self.assertIn("200", retry)
+        self.assertNotIn("--script", retry)
+        # El host elegido para el reintento es el que tiene el puerto 80.
+        self.assertEqual(retry[retry.index("-p") + 1], "80")
+        self.assertIn("10.0.0.5", retry)
+
+    def test_full_falls_back_to_full_sweep_without_masscan_ports(self) -> None:
+        runner = FakeRunner(files={"nmap_full.xml": self.XML}, name="docker")
+        NmapTool().run(
+            _ctx(runner, [Host(ip="10.0.0.5")], {"nmap_profile": "full"})
+        )
+        self.assertEqual(len(runner.calls), 1)
+        self.assertIn("-p-", runner.calls[0])
+
+    def test_quick_top_pass_excludes_curated_ports(self) -> None:
+        from rovvska.tools.nmap import CURATED_PORTS
+
+        runner = FakeRunner(files={"nmap_top.xml": self.XML}, name="docker")
+        NmapTool().run(
+            _ctx(runner, [Host(ip="10.0.0.5")], {"nmap_profile": "quick"})
+        )
+        top_argv = runner.calls[0]
+        curated_argv = runner.calls[1]
+        self.assertIn("--top-ports", top_argv)
+        self.assertIn("--exclude-ports", top_argv)
+        self.assertEqual(top_argv[top_argv.index("--exclude-ports") + 1], CURATED_PORTS)
+        self.assertEqual(curated_argv[curated_argv.index("-p") + 1], CURATED_PORTS)
 
 
 class MasscanTests(unittest.TestCase):

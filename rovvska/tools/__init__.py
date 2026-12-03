@@ -21,6 +21,7 @@ from .web_fuzz import WebFuzzTool
 from .hydra import HydraTool
 from .metasploit import MetasploitTool
 from .searchsploit import SearchsploitTool
+from .vulners import VulnersTool
 
 
 _TOOL_CLASSES: list[type[Tool]] = [
@@ -40,6 +41,7 @@ _TOOL_CLASSES: list[type[Tool]] = [
     HydraTool,
     MetasploitTool,
     SearchsploitTool,
+    VulnersTool,
 ]
 
 REGISTRY: dict[str, Tool] = {cls.spec.name: cls() for cls in _TOOL_CLASSES}
