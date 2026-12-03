@@ -12,7 +12,7 @@ ROVSKA implementa las fases de PTES que pueden automatizarse sin agente:
 | Fase PTES | Qué aporta ROVSKA | Evidencia |
 | --- | --- | --- |
 | `pre-engagement` | Validación de alcance, autorización y límite de hosts. | `scope` en el informe |
-| `intelligence-gathering` | ARP, nmap, DNS, SNMP, SMB, WhatWeb, sonda HTTP. | `hosts`, `ports`, `tool_runs` |
+| `intelligence-gathering` | ARP, nmap, DNS, SNMP, SMB/smbmap, LDAP, WhatWeb, sonda HTTP. | `hosts`, `ports`, `tool_runs` |
 | `threat-modeling` | Clasificación de host, exposición y criticidad. | `type`, `risk`, `findings` |
 | `vulnerability-analysis` | Nikto, Nuclei, testssl.sh, ssh-audit, reglas EOL/CVE. | `findings` con CVE/CWE |
 | `exploitation` | Hydra/Metasploit en `dry-run`; real solo con autorización. | `operations`, `dry_run` |

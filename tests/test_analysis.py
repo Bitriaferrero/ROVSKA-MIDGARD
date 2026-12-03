@@ -190,6 +190,50 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(host.type, "Nodo Proxmox")
         self.assertIn("Proxmox VE", host.os)
 
+    def test_port_hints_classify_routeros_without_banner(self) -> None:
+        host = Host(
+            ip="10.0.0.30",
+            ports=[Port(port=8291), Port(port=8729)],
+        )
+        result = analyzer.analyze([host], [], [])
+        titles = {finding.title for finding in result["findings"]}
+        self.assertIn("MikroTik WinBox expuesto", titles)
+        self.assertIn("API RouterOS TLS expuesta", titles)
+        self.assertEqual(host.os, "MikroTik RouterOS")
+        self.assertEqual(host.type, "Router")
+        by_port = {port.port: port for port in host.ports}
+        self.assertEqual(by_port[8291].product, "MikroTik WinBox")
+        self.assertEqual(by_port[8729].service, "routeros-api-ssl")
+
+    def test_port_hints_keep_known_service_and_product(self) -> None:
+        port = Port(port=9200, service="http", product="Elasticsearch", version="8.12.0")
+        host = Host(ip="10.0.0.31", ports=[port])
+        analyzer.enrich_ports(host)
+        self.assertEqual(port.product, "Elasticsearch")
+        self.assertEqual(port.version, "8.12.0")
+
+    def test_classify_windows_by_management_ports(self) -> None:
+        host = Host(ip="10.0.0.32", ports=[Port(port=135), Port(port=445)])
+        analyzer.classify_host(host)
+        self.assertEqual(host.os, "Windows (puertos de gestión)")
+        self.assertEqual(host.type, "Servidor / servicio")
+
+    def test_masscan_ports_closed_by_nmap_are_discarded(self) -> None:
+        host = Host(
+            ip="10.0.0.33",
+            ports=[Port(port=22), Port(port=80), Port(port=443)],
+        )
+        messages: list[str] = []
+        scanner._apply_port_confirmation(
+            {host.ip: host},
+            {"closed_ports": {host.ip: [80, 443]}},
+            {host.ip: [22, 80]},
+            lambda message, level="info": messages.append(message),
+        )
+        self.assertEqual([port.port for port in host.ports], [22, 443])
+        self.assertEqual(host.extra["discarded_ports"], [80])
+        self.assertTrue(messages)
+
     def test_scanner_applies_snmp_sysdescr_to_host(self) -> None:
         host = Host(ip="10.0.0.13", os="Linux 5.0 - 5.4")
         scanner._apply_snmp_meta(
@@ -272,6 +316,18 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(data["osstmm"]["module"], "NET-APP")
         self.assertIn("A05", data["owasp"]["top10"])
         self.assertTrue(data["cwe"])
+
+    def test_ldap_finding_is_network_security(self) -> None:
+        finding = Finding(
+            severity="MEDIO",
+            title="LDAP permite bind anónimo",
+            host="10.0.0.8",
+            tags=["ldap", "misconfig"],
+            source="ldap",
+        )
+        data = frameworks.enrich(finding)
+        self.assertEqual(data["osstmm"]["module"], "NET-SEC")
+        self.assertIn("T1087.002", attack.techniques_for_finding(finding))
 
     def test_summary(self) -> None:
         findings = [

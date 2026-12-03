@@ -40,10 +40,11 @@ WEB_SCRIPTS = [
 
 CURATED_PORTS = (
     "22,23,25,53,80,111,135,139,161,389,443,445,512,513,514,587,631,636,"
-    "873,902,993,995,1080,1433,1521,2049,2375,2376,3000,3128,3306,3389,"
-    "4008,4369,5000,5432,5601,5672,5900,5985,5986,6379,6443,7001,8000,"
-    "8006,8080,8081,8082,8112,8443,8888,9000,9042,9080,9090,9100,9117,"
-    "9200,9221,9300,9443,10000,10250,11211,15672,27017,50000"
+    "873,902,993,995,1080,1433,1521,1883,2049,2375,2376,2379,2380,3000,"
+    "3128,3306,3389,4008,4369,5000,5432,5601,5672,5900,5985,5986,6379,"
+    "6443,7001,8000,8006,8080,8081,8082,8112,8291,8443,8728,8729,8883,"
+    "8888,9000,9042,9080,9090,9100,9117,9200,9221,9300,9443,10000,10250,"
+    "11211,15672,27017,50000"
 )
 
 # Reintentos suaves: solo para hosts a los que masscan les vio puertos pero
@@ -61,6 +62,7 @@ class NmapTool(Tool):
         category="network",
         description="Descubrimiento de hosts, puertos, versiones y scripts NSE seguros.",
         phase="recon",
+        essential=True,
         profiles=("discovery", "quick", "full", "web", "infra", "deep", "attack"),
         attack=("T1595", "T1046"),
     )
@@ -77,6 +79,7 @@ class NmapTool(Tool):
 
         if nmap_profile == "discovery":
             self._discovery(ctx, result)
+            self._finalize_port_states(result)
             return result
 
         # Sin hosts activos no se escanea el rango completo con -Pn: eso
@@ -141,6 +144,7 @@ class NmapTool(Tool):
                 udp=True,
             )
 
+        self._finalize_port_states(result)
         return result
 
     # -- pasadas -------------------------------------------------------
@@ -416,11 +420,20 @@ class NmapTool(Tool):
             return
 
         parsed = {host.ip: host for host in result.hosts}
+        closed_buckets = result.meta.get("_closed_ports")
+        if not isinstance(closed_buckets, dict):
+            closed_buckets = {}
         pending: list[tuple[str, list[int]]] = []
         for ip, ports in host_ports.items():
             host = parsed.get(ip)
+            # Un puerto que nmap ya vio cerrado/filtrado no gana nada con un
+            # reintento de versiones: el presupuesto se reserva para los que
+            # quedaron sin banner por timeout.
+            closed = {int(number) for number in (closed_buckets.get(ip) or ())}
             missing: list[int] = []
             for number in ports:
+                if number in closed:
+                    continue
                 port = next(
                     (
                         item
@@ -472,6 +485,46 @@ class NmapTool(Tool):
             )
 
     # -- parser --------------------------------------------------------
+
+    @staticmethod
+    def _remember_port(
+        result: ToolResult, ip: str, number: int, proto: str, *, open_: bool
+    ) -> None:
+        """Acumula estados entre pasadas para confirmar/descartar puertos."""
+        if proto != "tcp" or number <= 0:
+            return
+        key = "_open_ports" if open_ else "_closed_ports"
+        bucket = result.meta.setdefault(key, {})
+        if not isinstance(bucket, dict):
+            bucket = {}
+            result.meta[key] = bucket
+        values = bucket.setdefault(ip, set())
+        if not isinstance(values, set):
+            values = set(values or ())
+            bucket[ip] = values
+        values.add(number)
+
+    @staticmethod
+    def _finalize_port_states(result: ToolResult) -> None:
+        """Publica sólo los puertos que nmap vio cerrados/filtrados y no abiertos.
+
+        Masscan puede dar falsos positivos por pérdida de paquetes o por un
+        servicio que cambia de estado. Nmap, que valida la unión de puertos,
+        manda: si dice closed/filtered en todas las pasadas, el puerto no se
+        presenta como abierto.
+        """
+        opened = result.meta.pop("_open_ports", {})
+        closed = result.meta.pop("_closed_ports", {})
+        if not isinstance(opened, dict) or not isinstance(closed, dict):
+            return
+        confirmed: dict[str, list[int]] = {}
+        for ip, ports in closed.items():
+            seen_open = set(opened.get(ip, ()) or ())
+            remaining = sorted(int(p) for p in ports if int(p) not in seen_open)
+            if remaining:
+                confirmed[str(ip)] = remaining
+        if confirmed:
+            result.meta["closed_ports"] = confirmed
 
     def _parse(
         self,
@@ -533,11 +586,17 @@ class NmapTool(Tool):
             for port_el in host_el.findall("ports/port"):
                 state_el = port_el.find("state")
                 state = state_el.get("state", "") if state_el is not None else ""
-                if state not in {"open", "open|filtered"}:
-                    continue
+                proto = port_el.get("protocol", "tcp")
                 try:
                     number = int(port_el.get("portid", "0"))
                 except ValueError:
+                    continue
+                if state in {"open", "open|filtered"}:
+                    self._remember_port(result, host.ip, number, proto, open_=True)
+                elif state in {"closed", "filtered"}:
+                    self._remember_port(result, host.ip, number, proto, open_=False)
+                    continue
+                else:
                     continue
                 service_el = port_el.find("service")
                 port = Port(port=number, proto=port_el.get("protocol", "tcp"), state="open")

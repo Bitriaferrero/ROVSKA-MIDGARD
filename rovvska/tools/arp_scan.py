@@ -20,6 +20,7 @@ class ArpScanTool(Tool):
         category="network",
         description="Descubrimiento ARP de hosts locales con MAC y fabricante.",
         phase="recon",
+        essential=True,
         profiles=("discovery", "quick", "full", "deep", "attack"),
         attack=("T1018",),
     )

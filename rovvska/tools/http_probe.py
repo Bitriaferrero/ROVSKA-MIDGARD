@@ -36,6 +36,7 @@ class HttpProbeTool(Tool):
         category="web",
         description="Cabeceras, título, redirecciones y cookies de servicios web.",
         phase="recon",
+        essential=True,
         profiles=("quick", "web", "deep", "attack"),
         attack=("T1592.002",),
     )
@@ -51,12 +52,30 @@ class HttpProbeTool(Tool):
         for host in list(ctx.hosts):
             for url in http_urls(host):
                 data = self._probe(url)
+                used_url = url
+                if not data:
+                    alternate = _toggle_scheme(url)
+                    if alternate:
+                        data = self._probe(alternate)
+                        used_url = alternate
+                        if data:
+                            ctx.info(
+                                f"http_probe: {url} no respondió; funciona {alternate}"
+                            )
                 if not data:
                     continue
+                data["url"] = used_url
                 port_number = _port_from_url(url)
                 port = next((p for p in host.ports if p.port == port_number), None)
                 if port is None:
                     continue
+                if used_url != url and (port.service or "").lower() in {
+                    "",
+                    "http",
+                    "https",
+                    "unknown",
+                }:
+                    port.service = "https" if used_url.startswith("https://") else "http"
                 port.scripts["http-headers"] = data["headers_text"]
                 if data["title"]:
                     port.scripts["http-title"] = data["title"]
@@ -167,6 +186,15 @@ def _title(body: str) -> str:
         return ""
     text = re.sub(r"\s+", " ", html.unescape(match.group(1))).strip()
     return text[:160]
+
+
+def _toggle_scheme(url: str) -> str:
+    """Devuelve la misma URL con el esquema contrario (HTTP↔HTTPS)."""
+    if url.startswith("https://"):
+        return "http://" + url[len("https://"):]
+    if url.startswith("http://"):
+        return "https://" + url[len("http://"):]
+    return ""
 
 
 def _port_from_url(url: str) -> int:

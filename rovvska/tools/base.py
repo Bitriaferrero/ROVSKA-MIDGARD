@@ -23,6 +23,7 @@ class ToolSpec:
     description: str
     phase: str = "recon"
     requires_attack: bool = False
+    essential: bool = False
     profiles: tuple[str, ...] = ()
     attack: tuple[str, ...] = ()
 

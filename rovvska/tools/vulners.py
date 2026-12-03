@@ -161,6 +161,7 @@ class VulnersTool(Tool):
             "(caché, deduplicación y estado de consulta explícito)."
         ),
         phase="vuln",
+        essential=True,
         profiles=("quick", "deep"),
         attack=("T1595", "T1596"),
     )

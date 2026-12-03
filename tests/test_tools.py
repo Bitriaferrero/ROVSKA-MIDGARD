@@ -16,11 +16,14 @@ from rovvska.models import Host, Port
 from rovvska.runner import CommandResult
 from rovvska.tools.base import ToolContext
 from rovvska.tools.hydra import HydraTool
+from rovvska.tools.http_probe import HttpProbeTool
+from rovvska.tools.ldap import LdapTool
 from rovvska.tools.metasploit import MetasploitTool
 from rovvska.tools.masscan import MasscanTool
 from rovvska.tools.nmap import NmapTool
 from rovvska.tools.nikto import NiktoTool
 from rovvska.tools.smb import SmbTool
+from rovvska.tools.smbmap import SmbMapTool, parse_shares
 from rovvska.tools.snmp import SnmpTool
 from rovvska.tools.testssl import TestSslTool
 
@@ -324,6 +327,137 @@ class NmapTests(unittest.TestCase):
         self.assertIn("--exclude-ports", top_argv)
         self.assertEqual(top_argv[top_argv.index("--exclude-ports") + 1], CURATED_PORTS)
         self.assertEqual(curated_argv[curated_argv.index("-p") + 1], CURATED_PORTS)
+
+    def test_closed_and_filtered_ports_are_reported_for_confirmation(self) -> None:
+        xml = """<?xml version="1.0"?>
+<nmaprun>
+  <host>
+    <status state="up"/>
+    <address addr="10.0.0.5" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="22"><state state="open"/></port>
+      <port protocol="tcp" portid="80"><state state="closed"/></port>
+      <port protocol="tcp" portid="443"><state state="filtered"/></port>
+    </ports>
+  </host>
+</nmaprun>
+"""
+        runner = FakeRunner(files={"nmap_masscan.xml": xml}, name="docker")
+        result = NmapTool().run(
+            _ctx(
+                runner,
+                [Host(ip="10.0.0.5")],
+                {
+                    "nmap_profile": "full",
+                    "host_ports": {"10.0.0.5": [22, 80, 443]},
+                    "nmap_retry_hosts": 0,
+                },
+                target="10.0.0.5",
+            )
+        )
+        self.assertEqual(result.meta["closed_ports"], {"10.0.0.5": [80, 443]})
+
+    def test_open_state_wins_over_closed_between_passes(self) -> None:
+        from rovvska.models import ToolResult
+
+        result = ToolResult(tool="nmap")
+        NmapTool._remember_port(result, "10.0.0.5", 80, "tcp", open_=True)
+        NmapTool._remember_port(result, "10.0.0.5", 80, "tcp", open_=False)
+        NmapTool._remember_port(result, "10.0.0.5", 443, "tcp", open_=False)
+        NmapTool._finalize_port_states(result)
+        self.assertEqual(result.meta["closed_ports"], {"10.0.0.5": [443]})
+
+    def test_retry_skips_ports_nmap_already_saw_closed(self) -> None:
+        from rovvska.models import ToolResult
+
+        result = ToolResult(tool="nmap")
+        NmapTool._remember_port(result, "10.0.0.5", 80, "tcp", open_=False)
+        runner = FakeRunner(name="docker")
+        ctx = _ctx(
+            runner,
+            [Host(ip="10.0.0.5")],
+            {"nmap_retry_hosts": 4, "nmap_retry_budget": 60},
+            target="10.0.0.5",
+        )
+        with patch.object(NmapTool, "_scan") as mocked:
+            NmapTool()._retry_missing(ctx, result, {"10.0.0.5": [22, 80]})
+        mocked.assert_called_once()
+        ports = mocked.call_args.args[2]
+        self.assertEqual(ports, ["-p", "22"])
+
+
+class HttpProbeTests(unittest.TestCase):
+    def test_http_to_https_fallback_updates_service(self) -> None:
+        host = Host(ip="10.0.0.5", ports=[Port(port=80, service="http")])
+        ctx = _ctx(FakeRunner(), [host])
+        payload = {
+            "url": "https://10.0.0.5:80",
+            "status": 200,
+            "headers": {},
+            "headers_text": "",
+            "server": "nginx",
+            "title": "",
+            "body": "",
+        }
+        with patch.object(
+            HttpProbeTool, "_probe", side_effect=[None, payload]
+        ) as mocked:
+            result = HttpProbeTool().run(ctx)
+        self.assertTrue(result.ok)
+        self.assertEqual(host.ports[0].service, "https")
+        self.assertEqual(
+            mocked.call_args_list[1][0][0], "https://10.0.0.5:80"
+        )
+
+
+class SmbMapTests(unittest.TestCase):
+    OUTPUT = """
+[+] IP: 10.0.0.5:445\tName: dc01.local
+\tDisk\tPermissions\tComment
+\t----\t-----------\t-------
+\tIPC$\tREAD ONLY\tRemote IPC
+\tdatos\tREAD, WRITE\tDatos compartidos
+\tpublico\tREAD ONLY\tDocumentos
+"""
+
+    def test_writable_anonymous_share_is_high(self) -> None:
+        runner = FakeRunner(stdout=self.OUTPUT)
+        host = Host(ip="10.0.0.5", ports=[Port(port=445)])
+        result = SmbMapTool().run(_ctx(runner, [host]))
+        titles = {item.title for item in result.findings}
+        self.assertIn("Recurso SMB con escritura anónima", titles)
+        self.assertEqual(result.meta["smbmap"]["10.0.0.5"]["write"], 1)
+
+    def test_parse_shares_ignores_headers_and_counts_permissions(self) -> None:
+        shares = parse_shares(self.OUTPUT)
+        self.assertEqual([item["name"] for item in shares], ["IPC$", "datos", "publico"])
+        self.assertEqual(shares[1]["permissions"], "READ, WRITE")
+
+
+class LdapTests(unittest.TestCase):
+    def test_anonymous_bind_is_reported(self) -> None:
+        stdout = "dn: DC=example,DC=com\nresult: 0 Success\n\n"
+        runner = FakeRunner(stdout=stdout)
+        host = Host(ip="10.0.0.5", ports=[Port(port=389, service="ldap")])
+        result = LdapTool().run(
+            _ctx(runner, [host], {"ldap_base": "DC=example,DC=com"})
+        )
+        titles = {item.title for item in result.findings}
+        self.assertIn("LDAP permite bind anónimo", titles)
+        self.assertTrue(result.meta["ldap"]["10.0.0.5"]["anonymous"])
+
+    def test_rejected_bind_is_a_good_check(self) -> None:
+        stdout = (
+            "ldap_bind: Strong(er) authentication required (8)\n"
+            "additional info: anonymous bind disallowed\n"
+        )
+        runner = FakeRunner(stdout=stdout)
+        host = Host(ip="10.0.0.5", ports=[Port(port=389, service="ldap")])
+        result = LdapTool().run(
+            _ctx(runner, [host], {"ldap_base": "DC=example,DC=com"})
+        )
+        self.assertFalse(result.findings)
+        self.assertTrue(result.good)
 
 
 class MasscanTests(unittest.TestCase):

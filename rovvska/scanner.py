@@ -58,10 +58,10 @@ PROFILES: dict[str, dict] = {
     },
     "infra": {
         "label": "Infraestructura",
-        "description": "SSH, SMB, SNMP, DNS y servicios de gestión.",
+        "description": "SSH, SMB (enum4linux-ng y smbmap), LDAP, SNMP, DNS y servicios de gestión.",
         "nmap_profile": "quick",
-        "nmap_ports": "22,53,111,135,139,161,389,443,445,636,1433,2049,3306,3389,5432,5900,5985,5986,6379,9200,27017",
-        "tools": ["nmap", "http_probe", "ssh_audit", "smb", "snmp", "dns"],
+        "nmap_ports": "22,53,111,135,139,161,389,443,445,636,1433,1883,2049,2379,2380,3306,3389,5432,5900,5985,5986,6379,8291,8728,8729,8883,9200,27017",
+        "tools": ["nmap", "http_probe", "ssh_audit", "smb", "smbmap", "ldap", "snmp", "dns"],
     },
     "deep": {
         "label": "Profundo",
@@ -69,7 +69,7 @@ PROFILES: dict[str, dict] = {
         "nmap_profile": "quick",
         "tools": [
             "arp_scan", "nmap", "vulners", "http_probe", "whatweb", "nikto", "nuclei",
-            "testssl", "web_fuzz", "ssh_audit", "smb", "snmp", "dns", "searchsploit",
+            "testssl", "web_fuzz", "ssh_audit", "smb", "smbmap", "ldap", "snmp", "dns", "searchsploit",
         ],
     },
     "attack": {
@@ -175,6 +175,55 @@ def _merge_hosts(hosts_map: dict[str, Host], incoming: list[Host]) -> None:
 
 def _scope_decision(target: str, authorization: bool) -> ScopeDecision:
     return assert_target(target, SETTINGS, authorization)
+
+
+def _apply_port_confirmation(
+    hosts_map: dict[str, Host],
+    meta: dict,
+    discovered_ports: dict[str, list[int]],
+    log,
+) -> None:
+    """Descarta puertos que masscan vio abiertos pero nmap ve cerrados.
+
+    Sólo se tocan los puertos que masscan había descubierto y nmap volvió a
+    probar en la pasada global; así no se elimina un puerto que nmap nunca
+    llegó a validar.
+    """
+    closed = (meta or {}).get("closed_ports")
+    if not isinstance(closed, dict) or not discovered_ports:
+        return
+    removed_total = 0
+    for ip, ports in closed.items():
+        host = hosts_map.get(str(ip))
+        if host is None:
+            continue
+        claimed = {
+            int(number)
+            for number in (discovered_ports.get(str(ip)) or [])
+            if str(number).isdigit()
+        }
+        drop = {int(number) for number in ports} & claimed
+        if not drop:
+            continue
+        before = len(host.ports)
+        host.ports = [
+            port
+            for port in host.ports
+            if not (port.proto == "tcp" and port.port in drop)
+        ]
+        removed = before - len(host.ports)
+        if removed:
+            removed_total += removed
+            previous = host.extra.get("discarded_ports")
+            if not isinstance(previous, (list, tuple, set)):
+                previous = []
+            host.extra["discarded_ports"] = sorted(set(previous) | drop)
+    if removed_total:
+        log(
+            f"nmap: {removed_total} puerto(s) de masscan descartados por estado "
+            "closed/filtered",
+            "warn",
+        )
 
 
 def run_scan(
@@ -349,6 +398,8 @@ def run_scan(
 
             _merge_hosts(hosts_map, result.hosts)
             _apply_snmp_meta(hosts_map, result.meta)
+            for host in hosts_map.values():
+                analyzer.enrich_ports(host)
             if tool_name == "masscan" and result.ok and not result.skipped:
                 discovered_ports = {
                     host.ip: sorted(
@@ -363,6 +414,10 @@ def run_scan(
                 discovered_ports = {
                     ip: ports for ip, ports in discovered_ports.items() if ports
                 }
+            if tool_name == "nmap":
+                _apply_port_confirmation(
+                    hosts_map, result.meta, discovered_ports, log
+                )
             # Persistencia incremental: el panel puede ver hosts/puertos
             # mientras el escaneo sigue con las siguientes fases.
             if result.hosts:

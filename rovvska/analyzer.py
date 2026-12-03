@@ -54,6 +54,17 @@ PORT_RULES: dict[int, tuple[str, str, str, str]] = {
     5986: ("ALTO", "WinRM TLS expuesto", "WinRM sobre HTTPS accesible.", "Filtrar 5986 y limitar a hosts de administración."),
     6379: ("CRÍTICO", "Redis expuesto", "Redis suele no tener autenticación y permite RCE.", "Exigir requirepass/ACL, bind a localhost y filtrar 6379."),
     6443: ("ALTO", "API de Kubernetes expuesta", "La API del clúster es accesible.", "Restringir 6443, exigir RBAC y autenticación fuerte."),
+    1883: ("ALTO", "MQTT expuesto", "El broker MQTT puede aceptar conexiones sin autenticación.", "Exigir autenticación, TLS y filtrar 1883."),
+    2379: ("CRÍTICO", "etcd expuesto", "etcd puede exponer secretos y configuración del clúster sin autenticación.", "Filtrar 2379, exigir TLS mutuo y autenticación; nunca exponerlo fuera del clúster."),
+    2380: ("ALTO", "etcd peer expuesto", "El puerto de pares de etcd es accesible.", "Filtrar 2380 a los miembros del clúster y exigir TLS mutuo."),
+    3000: ("MEDIO", "Grafana expuesto", "La interfaz de Grafana es accesible por HTTP.", "Exigir autenticación, TLS y filtrar el puerto; revisar plugins y credenciales por defecto."),
+    4369: ("MEDIO", "EPMD de Erlang expuesto", "El mapper de Erlang revela nodos y servicios.", "Filtrar 4369 y limitar los nodos Erlang a la red interna."),
+    5672: ("MEDIO", "AMQP/RabbitMQ expuesto", "El broker AMQP es accesible desde la red.", "Exigir autenticación, TLS y filtrar 5672 a los consumidores."),
+    8291: ("ALTO", "MikroTik WinBox expuesto", "WinBox permite administrar el router con la API propietaria de MikroTik.", "Filtrar 8291 a la LAN de gestión, actualizar RouterOS y revisar credenciales."),
+    8728: ("MEDIO", "API RouterOS expuesta", "La API de RouterOS es accesible sin TLS.", "Filtrar 8728, usar 8729 con TLS y limitar a la LAN de gestión."),
+    8729: ("MEDIO", "API RouterOS TLS expuesta", "La API de RouterOS sobre TLS es accesible.", "Filtrar 8729 a la LAN de gestión y exigir cuentas con mínimo privilegio."),
+    8883: ("MEDIO", "MQTT sobre TLS expuesto", "El broker MQTT acepta conexiones TLS desde la red.", "Exigir autenticación y limitar el acceso a los dispositivos."),
+    9090: ("MEDIO", "Prometheus expuesto", "La interfaz/API de Prometheus puede revelar métricas y objetivos.", "Exigir autenticación, TLS y filtrar 9090."),
     8006: ("MEDIO", "Interfaz Proxmox expuesta", "La UI/API de Proxmox VE es accesible.", "Restringir 8006 a la LAN de gestión, exigir MFA y revisar versiones."),
     8112: ("MEDIO", "Deluge Web expuesto", "La UI de Deluge es accesible por HTTP.", "Exigir login, usar HTTPS y filtrar el puerto."),
     9042: ("ALTO", "Cassandra expuesta", "Cassandra accesible desde la red.", "Filtrar 9042, exigir autenticación y TLS."),
@@ -75,7 +86,11 @@ PORT_TAGS = {
     1433: ["database"], 1521: ["database"], 2049: ["nfs"], 2375: ["docker"],
     2376: ["docker"], 3306: ["database"], 3389: ["rdp"], 4008: ["cpe"],
     5432: ["database"], 5900: ["vnc"], 5985: ["winrm"], 5986: ["winrm"],
-    6379: ["database", "redis"], 6443: ["kubernetes"], 8006: ["proxmox"],
+    6379: ["database", "redis"], 6443: ["kubernetes"], 1883: ["mqtt"],
+    2379: ["etcd", "kubernetes"], 2380: ["etcd", "kubernetes"], 3000: ["grafana"],
+    4369: ["erlang"], 5672: ["rabbitmq"], 8291: ["mikrotik"],
+    8728: ["mikrotik"], 8729: ["mikrotik"], 8883: ["mqtt"], 9090: ["prometheus"],
+    8006: ["proxmox"],
     8112: ["deluge"], 9042: ["database"], 9080: ["promtail"], 9200: ["database"],
     9221: ["proxmox"], 9300: ["database"], 10000: ["webmin"], 10250: ["kubernetes"],
     11211: ["memcached"], 15672: ["rabbitmq"], 27017: ["database", "mongodb"],
@@ -84,6 +99,77 @@ PORT_TAGS = {
 
 DB_PORTS = {1433, 1521, 3306, 5432, 6379, 9042, 9200, 9300, 11211, 27017}
 REMOTE_PORTS = {22, 23, 139, 445, 3389, 5900, 5985, 5986}
+
+# Servicios que nmap/masscan dejan sin nombre (o como "unknown"): se completan
+# por puerto para que la clasificación del host y las reglas de exposición
+# tengan contexto. Sólo se rellenan campos vacíos; nunca se pisa un banner.
+SERVICE_HINTS: dict[int, tuple[str, str]] = {
+    21: ("ftp", ""),
+    22: ("ssh", ""),
+    23: ("telnet", ""),
+    53: ("domain", ""),
+    80: ("http", ""),
+    111: ("rpcbind", ""),
+    135: ("msrpc", ""),
+    139: ("netbios-ssn", ""),
+    161: ("snmp", ""),
+    389: ("ldap", ""),
+    443: ("https", ""),
+    445: ("microsoft-ds", ""),
+    636: ("ldaps", ""),
+    1433: ("ms-sql-s", ""),
+    1521: ("oracle", ""),
+    2049: ("nfs", ""),
+    2375: ("docker", ""),
+    2376: ("docker", ""),
+    2379: ("etcd-client", "etcd"),
+    2380: ("etcd-peer", "etcd"),
+    3000: ("http", "Grafana"),
+    3306: ("mysql", ""),
+    3389: ("ms-wbt-server", ""),
+    4369: ("epmd", "Erlang Port Mapper"),
+    5432: ("postgresql", ""),
+    5601: ("http", "Kibana"),
+    5672: ("amqp", "RabbitMQ"),
+    5900: ("vnc", ""),
+    5985: ("http", "WinRM"),
+    5986: ("https", "WinRM"),
+    6379: ("redis", ""),
+    6443: ("https", "Kubernetes API"),
+    8000: ("http", ""),
+    8006: ("https", "Proxmox VE"),
+    8080: ("http", ""),
+    8291: ("winbox", "MikroTik WinBox"),
+    8443: ("https", ""),
+    8728: ("routeros-api", "MikroTik RouterOS API"),
+    8729: ("routeros-api-ssl", "MikroTik RouterOS API (TLS)"),
+    9000: ("http", ""),
+    9042: ("cassandra", ""),
+    9090: ("http", "Prometheus"),
+    9200: ("http", "Elasticsearch"),
+    9300: ("elasticsearch", "Elasticsearch transport"),
+    10000: ("http", "Webmin"),
+    10250: ("https", "Kubelet"),
+    11211: ("memcached", ""),
+    15672: ("http", "RabbitMQ Management"),
+    27017: ("mongodb", ""),
+}
+
+# Nombres de servicio que nmap usa para decir "no sé qué hay aquí".
+UNKNOWN_SERVICES = {"", "unknown", "tcpwrapped", "ssl/unknown"}
+
+
+def enrich_ports(host: Host) -> None:
+    """Completa servicio/producto por puerto cuando el escáner no dio nada."""
+    for port in host.ports:
+        hint = SERVICE_HINTS.get(port.port)
+        if not hint:
+            continue
+        service, product = hint
+        if (port.service or "").strip().lower() in UNKNOWN_SERVICES:
+            port.service = service
+        if not (port.product or "").strip() and product:
+            port.product = product
 
 
 def analyze(
@@ -97,6 +183,7 @@ def analyze(
     proxmox = proxmox or {}
 
     for host in hosts:
+        enrich_ports(host)
         classify_host(host)
         _port_rules(host, findings)
         _version_rules(host, findings, good)
@@ -202,6 +289,7 @@ PC_VENDOR_HINTS = {
     "gigabyte": "PC Gigabyte",
     "intel": "PC Intel",
     "acer": "PC Acer",
+    "microsoft": "Windows (Microsoft)",
 }
 
 # Prefijos MAC que delatan una máquina virtual. No dependen de que nmap
@@ -403,6 +491,19 @@ def classify_host(host: Host) -> None:
     ).lower()
     mac = (host.mac or "").lower().replace("-", ":")
     vm = _vm_label(mac)
+
+    # Sin `-O` ni banners, los puertos de gestión son una firma razonable.
+    # Se calcula antes de la cadena para no impedir la clasificación del tipo.
+    weak_os = not host.os or host.os.lower().startswith("so desconocido")
+    if weak_os:
+        if 3389 in ports or {135, 445} <= ports or ports & {5985, 5986}:
+            host.os = "Windows (puertos de gestión)"
+        elif ports & {8291, 8728, 8729}:
+            host.os = "MikroTik RouterOS"
+        elif 8006 in ports:
+            host.os = "Debian + Proxmox VE"
+        elif 22 in ports or 80 in ports or 443 in ports:
+            host.os = "Linux / Unix (servicios de red)"
 
     if 8006 in ports or "proxmox" in text or "pve" in text:
         host.type = "Nodo Proxmox"

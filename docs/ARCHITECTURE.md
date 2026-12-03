@@ -35,7 +35,7 @@ y el contrato de los informes.
 │                             ├── orchestrator.py OpenCode (opcional) │
 │                             ├── mcp_server.py  stdio para OpenCode  │
 │                             ├── runner.py      docker | local       │
-│                             ├── tools/*.py     16 adaptadores       │
+│                             ├── tools/*.py     19 adaptadores       │
 │                             ├── analyzer.py    reglas + enriquecido │
 │                             ├── attack.py      ATT&CK + kill chain  │
 │                             ├── frameworks.py  PTES/OSSTMM/OWASP/CWE│
@@ -369,7 +369,8 @@ cualquier otro. `GET /api/compare` devuelve un objeto independiente con
 ### Añadir una herramienta
 
 1. Crea `rovvska/tools/mitool.py` con una clase que herede de `Tool`.
-2. Declara `ToolSpec` (nombre, binario, categoría, fase, perfiles, ATT&CK).
+2. Declara `ToolSpec` (nombre, binario, categoría, fase, perfiles, ATT&CK y
+   `essential=True` si el producto no debe funcionar sin ella).
 3. Implementa `build(ctx)` y `parse(result)`.
 4. Regístrala en `rovvska/tools/__init__.py`.
 5. Añádela al `Dockerfile` y a `docker/kali/tools.txt`.

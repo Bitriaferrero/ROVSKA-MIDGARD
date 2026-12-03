@@ -121,6 +121,8 @@ SOURCE_PTES = {
     "dns": "intelligence-gathering",
     "snmp": "intelligence-gathering",
     "smb": "intelligence-gathering",
+    "smbmap": "intelligence-gathering",
+    "ldap": "intelligence-gathering",
     "ssh_audit": "vulnerability-analysis",
     "nikto": "vulnerability-analysis",
     "nuclei": "vulnerability-analysis",
@@ -178,7 +180,10 @@ def _osstmm(finding: Finding) -> tuple[str, str]:
         return "Wireless Communications", "WIR-SEC"
     if any(k in text for k in ("web", "http", "tls", "ssl", "owasp", "xss", "sql")) or "web" in tags:
         return "Data Networks", "NET-APP"
-    if any(k in text for k in ("dns", "snmp", "smb", "ssh", "rdp", "puerto", "servicio")):
+    if any(
+        k in text
+        for k in ("dns", "snmp", "smb", "ldap", "ssh", "rdp", "puerto", "servicio", "directorio")
+    ):
         return "Data Networks", "NET-SEC"
     return "Data Networks", "NET-COM"
 

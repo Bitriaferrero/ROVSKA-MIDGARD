@@ -23,16 +23,17 @@ Docker; el host solo ejecuta el servidor web y la CLI.
 | Panel web (11 vistas, SSE, ATT&CK, kill chain, comparativa) | Operativo |
 | Informes JSON / XML / HTML / PDF / SARIF / CSV | Operativo |
 | Importación de informes JSON/XML | Operativa |
-| Adaptadores de herramientas | 16 |
+| Adaptadores de herramientas | 19 |
 | Servidor MCP para OpenCode | Operativo |
-| Imagen Kali (`docker/kali`) | Construida y validada (16/16 herramientas) |
-| Tests unitarios | 32 en verde |
+| Imagen Kali (`docker/kali`) | Construida y validada (19/19 herramientas) |
+| Tests unitarios | 178 en verde |
 
 ### Validación realizada
 
 - Imagen `rovvska/kali-tools:latest` construida con Kali rolling, Metasploit,
-  Hydra, Exploit-DB, SecLists y las 16 herramientas del catálogo.
-- `./run.sh doctor` → **16/16** disponibles.
+  Hydra, Exploit-DB, SecLists y las 19 herramientas del catálogo.
+- `./run.sh doctor` → **19/19** disponibles. El doctor separa ahora
+  imprescindibles y opcionales, y avisa si falta alguna esencial.
 - Escaneo `quick` real contra `127.0.0.1:8080` con `runner=docker`: nmap,
   sonda HTTP y hallazgos persistidos.
 - Escaneo `web` real: nmap, http_probe, WhatWeb, Nikto, Nuclei, testssl y ffuf.
@@ -183,7 +184,7 @@ de evidencia en el **Panel**.
 | `quick` | Top-1000 + puertos curados, versiones, scripts seguros, CVEs de Vulners y sonda HTTP. |
 | `full` | Masscan descubre los 65535 puertos TCP y nmap solo valida los abiertos con versiones/scripts. |
 | `web` | WhatWeb, Nikto, Nuclei, testssl.sh y ffuf. |
-| `infra` | SSH, SMB, SNMP, DNS y servicios de gestión. |
+| `infra` | SSH, SMB (enum4linux-ng y smbmap), LDAP, SNMP, DNS y servicios de gestión. |
 | `deep` | Cadena completa: red, web, infraestructura, CVEs de Vulners y búsqueda de exploits públicos. |
 | `attack` | Añade Hydra/Metasploit; **siempre dry-run** salvo autorización explícita. |
 
@@ -209,6 +210,31 @@ de evidencia en el **Panel**.
 - **PDF bajo demanda**: el escaneo genera JSON, XML, HTML, SARIF y CSV; el PDF
   se renderiza desde **Informes** (`POST /api/reports`) cuando el operador lo
   pide, sin alargar el cierre del escaneo.
+
+### Detección y confirmación
+
+- **Puertos de masscan confirmados por nmap**: si masscan vio un puerto abierto
+  pero nmap lo marca como `closed` o `filtered` en la pasada de validación, el
+  puerto se descarta del inventario y queda anotado en
+  `host.extra.discarded_ports`. Si nmap lo ve abierto en cualquier pasada, el
+  estado abierto gana. Esto evita falsos positivos por pérdida de paquetes.
+- **Servicios por puerto**: cuando nmap/masscan dejan el servicio vacío o como
+  `unknown`, se completa por puerto con una tabla conservadora (MikroTik WinBox
+  8291, API RouterOS 8728/8729, Proxmox 8006, RabbitMQ 5672/15672, Elasticsearch
+  9200/9300, Kubernetes 6443/10250, etcd 2379/2380, Grafana, Prometheus, MQTT,
+  WinRM…). Nunca se pisa un banner ni una versión real.
+- **SO por puertos y MAC**: si `-O` no da nada, los puertos de gestión
+  (3389/135+445/5985, 8291/8728/8729, 8006) y el fabricante MAC permiten asignar
+  una familia razonable. La versión exacta sigue mandando cuando existe banner.
+- **HTTP↔HTTPS**: la sonda web prueba el esquema contrario si el original no
+  responde (por ejemplo, un puerto 80 que en realidad habla TLS) y actualiza el
+  servicio del puerto.
+- **SMB y LDAP**: `smbmap` complementa a `enum4linux-ng` con permisos de
+  recursos y sesión nula; `ldapsearch` detecta bind anónimo y contextos de
+  nombres expuestos. Solo se usan credenciales vacías, sin fuerza bruta.
+- **Herramientas esenciales**: `nmap`, `arp-scan`, la sonda HTTP y Vulners se
+  marcan como esenciales en el catálogo. `doctor` las muestra aparte y avisa si
+  falta alguna; el panel añade la etiqueta **esencial**.
 
 ### CVEs con Vulners
 

@@ -2131,6 +2131,7 @@ function toolsCatalogHtml() {
     <div class="tmeta">
       <span class="chip">${esc(tool.category)}</span>
       <span class="chip">${esc(tool.phase)}</span>
+      ${tool.essential ? `<span class="chip">esencial</span>` : ""}
       ${tool.requires_attack ? `<span class="chip" style="color:var(--crit)">ataque</span>` : ""}
       <span class="chip">${tool.available ? "disponible" : "no disponible"}</span>
     </div>

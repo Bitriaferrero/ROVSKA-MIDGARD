@@ -15,8 +15,10 @@ from .nuclei import NucleiTool
 from .testssl import TestSslTool
 from .ssh_audit import SshAuditTool
 from .smb import SmbTool
+from .smbmap import SmbMapTool
 from .snmp import SnmpTool
 from .dns import DnsTool
+from .ldap import LdapTool
 from .web_fuzz import WebFuzzTool
 from .hydra import HydraTool
 from .metasploit import MetasploitTool
@@ -35,8 +37,10 @@ _TOOL_CLASSES: list[type[Tool]] = [
     TestSslTool,
     SshAuditTool,
     SmbTool,
+    SmbMapTool,
     SnmpTool,
     DnsTool,
+    LdapTool,
     WebFuzzTool,
     HydraTool,
     MetasploitTool,
@@ -67,6 +71,7 @@ def catalog(runner=None) -> list[dict]:
             "description": spec.description,
             "phase": spec.phase,
             "requires_attack": spec.requires_attack,
+            "essential": spec.essential,
             "profiles": list(spec.profiles),
             "attack": list(spec.attack),
         }

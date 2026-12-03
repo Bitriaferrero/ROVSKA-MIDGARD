@@ -69,7 +69,7 @@ RUN set -eux; \
 RUN set -eux; \
     if [ "$WITH_INFRA" = "1" ]; then \
         apt-get update; \
-        for pkg in ssh-audit enum4linux-ng snmp snmp-mibs-downloader dnsrecon smbclient; do \
+        for pkg in ssh-audit enum4linux-ng smbmap ldap-utils snmp snmp-mibs-downloader dnsrecon smbclient; do \
             apt-get install -y --no-install-recommends "$pkg" || echo "AVISO: no se pudo instalar $pkg"; \
         done; \
         rm -rf /var/lib/apt/lists/*; \

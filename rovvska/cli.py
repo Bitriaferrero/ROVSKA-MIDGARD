@@ -157,19 +157,43 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         pdf_ok = False
     print(f"  pdf           : {'sí (weasyprint)' if pdf_ok else 'no (informe PDF no disponible)'}")
 
-    print(bold("\nHerramientas"))
+    print(bold("\nHerramientas imprescindibles"))
     rows = catalog(runner)
-    width = max(len(row["name"]) for row in rows)
-    for row in rows:
+    essential = [row for row in rows if row.get("essential")]
+    optional = [row for row in rows if not row.get("essential")]
+    width = max((len(row["name"]) for row in rows), default=10)
+
+    def show(row: dict) -> None:
         flag = green("sí") if row.get("available") else red("no")
         attack = yellow(" [ataque]") if row["requires_attack"] else ""
         print(f"  {row['name'].ljust(width)}  {flag:>4}  {dim(row['binary'])}{attack}")
-    missing = [row["name"] for row in rows if not row.get("available")]
-    if missing:
+
+    for row in essential:
+        show(row)
+    print(bold("\nHerramientas opcionales"))
+    for row in optional:
+        show(row)
+
+    missing_essential = [row["name"] for row in essential if not row.get("available")]
+    missing_optional = [row["name"] for row in optional if not row.get("available")]
+    print(
+        dim(
+            f"\n  {len(rows) - len(missing_essential) - len(missing_optional)}"
+            f"/{len(rows)} disponibles · {len(essential)} imprescindibles"
+        )
+    )
+    if missing_essential:
+        print(
+            red(
+                f"  [!] Faltan imprescindibles: {', '.join(missing_essential)}. "
+                "Arranca o reconstruye el contenedor: docker compose up -d --build"
+            )
+        )
+    if missing_optional:
         print(
             yellow(
-                f"\n  {len(missing)} herramientas no disponibles. "
-                "Arranca el contenedor: docker compose up -d"
+                f"  {len(missing_optional)} herramienta(s) opcional(es) no disponibles: "
+                + ", ".join(missing_optional)
             )
         )
     return 0
@@ -363,7 +387,11 @@ def cmd_tools(args: argparse.Namespace) -> int:
     for row in rows:
         flag = green("✓") if row.get("available") else red("✗")
         attack = yellow(" [ataque]") if row["requires_attack"] else ""
-        print(f"  {flag} {row['name'].ljust(width)}  {dim(row['category'])}  {row['description']}{attack}")
+        essential = yellow(" [esencial]") if row.get("essential") else ""
+        print(
+            f"  {flag} {row['name'].ljust(width)}  {dim(row['category'])}  "
+            f"{row['description']}{essential}{attack}"
+        )
     return 0
 
 
