@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from .config import SETTINGS
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 _LOCK = threading.RLock()
 
 
@@ -161,6 +161,53 @@ CREATE TABLE IF NOT EXISTS task_dismissals (
     dismissed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS schedules (
+    id                  TEXT PRIMARY KEY,
+    target              TEXT NOT NULL,
+    day                 INTEGER NOT NULL,
+    month               INTEGER NOT NULL,
+    year                INTEGER NOT NULL,
+    hour                INTEGER NOT NULL,
+    minute              INTEGER NOT NULL DEFAULT 0,
+    action              TEXT NOT NULL,
+    profile             TEXT NOT NULL,
+    recurrence          TEXT NOT NULL DEFAULT 'once',
+    authorization       INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    telegram            INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    last_slot           TEXT NOT NULL DEFAULT '',
+    last_run_at         TEXT NOT NULL DEFAULT '',
+    last_scan_id        TEXT NOT NULL DEFAULT '',
+    last_status         TEXT NOT NULL DEFAULT '',
+    last_error          TEXT NOT NULL DEFAULT '',
+    last_telegram_json  TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id           TEXT PRIMARY KEY,
+    schedule_id  TEXT NOT NULL,
+    slot         TEXT NOT NULL DEFAULT '',
+    scan_id      TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'queued',
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT NOT NULL DEFAULT '',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    error        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS telegram_outbox (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id      TEXT NOT NULL DEFAULT '',
+    schedule_id  TEXT NOT NULL DEFAULT '',
+    kind         TEXT NOT NULL DEFAULT '',
+    ok           INTEGER NOT NULL DEFAULT 0,
+    error        TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at   TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_findings_scan   ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_findings_host   ON findings(ip);
 CREATE INDEX IF NOT EXISTS idx_ports_scan      ON ports(scan_id);
@@ -169,6 +216,8 @@ CREATE INDEX IF NOT EXISTS idx_operations_scan ON operations(scan_id);
 CREATE INDEX IF NOT EXISTS idx_events_op       ON events(operation_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_scan     ON events(scan_id, id);
 CREATE INDEX IF NOT EXISTS idx_tool_runs_scan  ON tool_runs(scan_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_telegram_outbox_scan   ON telegram_outbox(scan_id, id);
 """
 
 
@@ -231,6 +280,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(tool_runs)")}
     if "meta_json" not in columns:
         conn.execute("ALTER TABLE tool_runs ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+    schedule_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(schedules)")
+    }
+    if schedule_cols and "recurrence" not in schedule_cols:
+        conn.execute(
+            "ALTER TABLE schedules ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'once'"
+        )
 
 
 def execute(sql: str, params: tuple | list = ()) -> int:

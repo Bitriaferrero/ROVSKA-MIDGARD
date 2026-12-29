@@ -74,6 +74,17 @@ class Settings:
     opencode_model: str = "opencode/deepseek-v4.1-flash-free"
     opencode_timeout: int = 300
 
+    telegram_enabled: bool = True
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_api: str = "https://api.telegram.org"
+    telegram_timeout: int = 20
+    telegram_send_pdf: bool = True
+
+    schedule_enabled: bool = True
+    schedule_poll: int = 15
+    schedule_grace_minutes: int = 15
+
     extra: dict = field(default_factory=dict)
 
     def ensure_dirs(self) -> None:
@@ -127,6 +138,26 @@ def load_settings() -> Settings:
         ).strip()
         or "opencode/deepseek-v4.1-flash-free",
         opencode_timeout=_env_int("ROVSKA_OPENCODE_TIMEOUT", 300),
+        telegram_enabled=_env_bool("ROVSKA_TELEGRAM_ENABLED", True),
+        telegram_bot_token=(
+            os.environ.get("ROVSKA_TELEGRAM_BOT_TOKEN")
+            or os.environ.get("TELEGRAM_BOT_TOKEN")
+            or ""
+        ).strip(),
+        telegram_chat_id=(
+            os.environ.get("ROVSKA_TELEGRAM_CHAT_ID")
+            or os.environ.get("TELEGRAM_CHAT_ID")
+            or ""
+        ).strip(),
+        telegram_api=(
+            os.environ.get("ROVSKA_TELEGRAM_API") or "https://api.telegram.org"
+        ).strip().rstrip("/")
+        or "https://api.telegram.org",
+        telegram_timeout=_env_int("ROVSKA_TELEGRAM_TIMEOUT", 20),
+        telegram_send_pdf=_env_bool("ROVSKA_TELEGRAM_SEND_PDF", True),
+        schedule_enabled=_env_bool("ROVSKA_SCHEDULE_ENABLED", True),
+        schedule_poll=max(2, _env_int("ROVSKA_SCHEDULE_POLL_SECONDS", 15)),
+        schedule_grace_minutes=max(1, _env_int("ROVSKA_SCHEDULE_GRACE_MINUTES", 15)),
     )
     settings.ensure_dirs()
     return settings

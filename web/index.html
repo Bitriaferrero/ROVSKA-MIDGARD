@@ -61,6 +61,7 @@
         <button class="nav-btn" data-view="frameworks" data-label="Marcos" title="Marcos" type="button">Marcos</button>
         <button class="nav-btn" data-view="compare" data-label="Comp." title="Comparativa" type="button">Comparativa</button>
         <button class="nav-btn" data-view="reports" data-label="Informes" title="Informes" type="button">Informes</button>
+        <button class="nav-btn nav-agenda" id="nav-agenda" data-label="Agenda" title="Agenda de escaneos y envío por Telegram" type="button" aria-haspopup="dialog" aria-controls="agenda-panel"><svg class="nav-icon" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="M8 14h2M14 14h2M8 17h2"/></svg><span>Agenda</span></button>
         <button class="nav-btn" data-view="evidence" data-label="Evidencias" title="Paquetes de evidencia ROVSKA" type="button">Evidencias</button>
         <button class="nav-btn" data-view="netmap" data-label="Netmap" title="Netmap" type="button">Netmap</button>
         <button class="nav-btn" data-view="librenms" data-label="LibreNMS" title="LibreNMS" type="button">LibreNMS</button>
@@ -101,6 +102,27 @@
       <span>ROVSKA · auditoría autorizada · ATT&amp;CK · PTES · OSSTMM · OWASP · CWE</span>
       <span id="foot-meta"></span>
     </footer>
+  </div>
+
+  <div class="agenda-layer" id="agenda-layer" hidden>
+    <div class="agenda-backdrop" data-agenda-close></div>
+    <section class="agenda-panel" id="agenda-panel" role="dialog" aria-modal="true" aria-labelledby="agenda-title" tabindex="-1">
+      <header class="agenda-head">
+        <div class="agenda-title-wrap">
+          <span class="agenda-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="M8 14h2M14 14h2M8 17h2"/></svg></span>
+          <div>
+            <h2 id="agenda-title">Agenda de escaneos</h2>
+            <p>Programa hasta 6 barridos y recibe el informe y la alerta roja por Telegram.</p>
+          </div>
+        </div>
+        <div class="agenda-tabs" role="tablist" aria-label="Secciones de la agenda">
+          <button class="agenda-tab active" type="button" data-agenda-tab="grid" role="tab" aria-selected="true">Programación</button>
+          <button class="agenda-tab" type="button" data-agenda-tab="sim" role="tab" aria-selected="false">Simulación Telegram</button>
+        </div>
+        <button class="icon-btn" id="agenda-close" type="button" aria-label="Cerrar agenda" title="Cerrar (Esc)">✕</button>
+      </header>
+      <div class="agenda-body" id="agenda-body"></div>
+    </section>
   </div>
 
   <div class="modal" id="modal" hidden>

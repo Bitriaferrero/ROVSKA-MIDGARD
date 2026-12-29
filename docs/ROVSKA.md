@@ -455,6 +455,54 @@ añade `attack`, `frameworks`, `operations`, `tools`, `stats`, `limitations` y
 - Límites: 4 sesiones simultáneas, 30 minutos de inactividad y buffer de salida
   de 200 KB solo en memoria. No se escribe transcripción ni historial de shell.
 
+### Agenda y alertas por Telegram
+
+- La opción **Agenda** (icono de calendario en la barra superior) abre un panel
+  flotante en primer plano: el panel principal queda detrás, atenuado e
+  inactivo (`inert`) hasta cerrarla con `Esc` o con la ✕.
+- Admite hasta **6 filas**. Cada fila tiene objetivo (IP, CIDR o rango),
+  **día (1-31)**, mes, año, hora local, una acción de la lista desplegable
+  (*Rápido* `quick`, *Completo* `full`, *Web* `web`, *Infraestructura*
+  `infra` o *Profundo* `deep`) y una recurrencia: *Una vez* (`once`, por
+  defecto), *Diaria* (`daily`), *Semanal* (`weekly`, anclada al día de la
+  semana de la fecha) o *Mensual* (`monthly`, mismo día del mes; si el mes no
+  tiene ese día, por ejemplo el 31 en febrero o abril, se usa el último día del
+  mes). La fecha/hora elegida fija el lanzamiento y la primera ocurrencia.
+  La casilla **TG** decide si esa fila envía el informe por Telegram.
+- `GET /api/schedules` devuelve agenda, acciones, recurrencias disponibles,
+  estado del planificador, próximas ejecuciones, últimos envíos a Telegram y
+  escaneos completados recientes.
+  `POST /api/schedules` valida y guarda la agenda completa (máximo 6 filas);
+  `POST /api/schedules/<id>/delete` elimina una fila. Las fechas nuevas deben
+  ser futuras y los objetivos pasan el mismo control de alcance que un escaneo
+  manual (autorización expresa para rangos públicos).
+- El planificador (`rovvska/scheduler.py`) corre en un hilo demonio y revisa
+  la agenda cada `ROVSKA_SCHEDULE_POLL_SECONDS` (15 s por defecto). Al vencer
+  una fila reclama el slot de forma atómica en SQLite (`last_slot`) y encola el
+  escaneo en `JOBS`; si el panel no estaba activo dentro de la ventana de
+  gracia (`ROVSKA_SCHEDULE_GRACE_MINUTES`, 15 min), la marca como **Omitida**
+  y no la lanza a destiempo. Tras un reinicio, las filas que quedaron en curso
+  se reconcilian sin relanzarse.
+- Al terminar, el informe se resume y se envía por Telegram (si hay token y
+  chat configurados): mensaje principal con severidad, servicios más vistos,
+  puertos abiertos, CVEs y servicios afectados, hosts con más riesgo (en rangos),
+  resumen MITRE ATT&CK y estado de CVEs no consultadas; gráfica de severidad en
+  PNG generada sin dependencias; HTML adjunto y PDF bajo demanda. Si se detecta
+  un servicio, puerto, host o fallo nuevo respecto al escaneo anterior del
+  mismo objetivo, sube una severidad o aparece una **CVE nueva en un hallazgo
+  ya existente**, se envía además una **alerta roja** especial con esa sección
+  de CVEs nuevas.
+- La pestaña **Simulación Telegram** construye el mismo informe con un escaneo
+  real ya completado, añade un ejemplo de servicio/hallazgo/CVE nueva y muestra
+  la vista previa (gráfica + mensajes) sin lanzar ningún escaneo. Si Telegram está
+  configurado, puede enviarse marcada como simulación (`POST
+  /api/schedules/simulate` y `POST /api/telegram/simulation`).
+- Variables en `.env`: `ROVSKA_TELEGRAM_BOT_TOKEN`, `ROVSKA_TELEGRAM_CHAT_ID`,
+  `ROVSKA_TELEGRAM_ENABLED`, `ROVSKA_TELEGRAM_SEND_PDF`,
+  `ROVSKA_SCHEDULE_ENABLED`, `ROVSKA_SCHEDULE_POLL_SECONDS` y
+  `ROVSKA_SCHEDULE_GRACE_MINUTES`. El token nunca se guarda en SQLite ni se
+  devuelve al navegador; `POST /api/telegram/test` valida la conexión.
+
 ---
 
 ## Estructura del repositorio
@@ -470,6 +518,11 @@ ROVSKA/
 │   ├── frameworks.py      PTES/OSSTMM/OWASP/CWE
 │   ├── report.py          JSON/XML/HTML/PDF/SARIF/CSV
 │   ├── compare.py         diff entre escaneos
+│   ├── schedules.py       agenda: acciones, validación y CRUD SQLite
+│   ├── scheduler.py       hilo planificador de escaneos programados
+│   ├── notify.py          resumen de informe, alerta roja y simulación
+│   ├── telegram.py        cliente Bot API (stdlib, multipart)
+│   ├── chart.py           gráfica PNG de severidad sin dependencias
 │   ├── importer.py        importación JSON/XML
 │   ├── orchestrator.py    OpenCode como cerebro
 │   ├── terminal.py        PTY dentro del contenedor Kali (SSE + POST)

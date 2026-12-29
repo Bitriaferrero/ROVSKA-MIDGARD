@@ -83,6 +83,18 @@ const state = {
   listSortOpen: false,
   sideWidth: 440,
   opFiles: { users: null, passwords: null, combo: null },
+  agenda: {
+    open: false,
+    loading: false,
+    data: null,
+    tab: "grid",
+    preview: null,
+    previewError: "",
+    simLoading: false,
+    simScan: "",
+    simAlert: true,
+    error: "",
+  },
   terminal: {
     session: null,
     token: "",
@@ -196,6 +208,10 @@ const toastEl = $("#toast");
 const modal = $("#modal");
 const modalTitle = $("#modal-title");
 const modalBody = $("#modal-body");
+const appRoot = document.querySelector(".app");
+const agendaLayer = $("#agenda-layer");
+const agendaPanel = $("#agenda-panel");
+const agendaBody = $("#agenda-body");
 
 let toastTimer = null;
 
@@ -2160,6 +2176,402 @@ function closeModal() {
   }
 }
 
+/* ---------- agenda de escaneos (panel flotante) ---------- */
+
+const AGENDA_MONTHS = [
+  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+];
+const AGENDA_STATUS_CLASS = {
+  "": "idle",
+  queued: "queued",
+  running: "running",
+  done: "done",
+  error: "error",
+  cancelled: "cancelled",
+  missed: "missed",
+};
+
+function agendaPad2(value) {
+  return String(Number(value) || 0).padStart(2, "0");
+}
+
+function agendaDefaultDateTime() {
+  const now = new Date();
+  const when = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
+  return {
+    day: when.getDate(),
+    month: when.getMonth() + 1,
+    year: when.getFullYear(),
+    time: `${agendaPad2(when.getHours())}:${agendaPad2(when.getMinutes())}`,
+  };
+}
+
+function agendaTelegramChip(telegram) {
+  if (telegram?.configured) {
+    return `<span class="chip agenda-tg-chip on">Telegram <b>configurado</b> · chat <code>${esc(telegram.chat_hint || "")}</code></span>`;
+  }
+  return `<span class="chip agenda-tg-chip off">Telegram <b>sin configurar</b> · ${esc(telegram?.reason || "faltan credenciales")}</span>`;
+}
+
+function agendaRowMeta(row) {
+  const bits = [];
+  const status = row.last_status || "";
+  if (status) {
+    bits.push(`<span class="agenda-status ${AGENDA_STATUS_CLASS[status] || "idle"}">${esc(row.last_status_label || status)}</span>`);
+  } else {
+    bits.push(`<span class="agenda-status idle">Sin ejecutar</span>`);
+  }
+  if (row.recurrence_label) bits.push(`<span>Recurrencia: <b>${esc(row.recurrence_label)}</b></span>`);
+  if (row.next_run_at) bits.push(`<span>Próxima ejecución: <b>${esc(row.next_run_at)}</b></span>`);
+  if (row.last_run_at) bits.push(`<span>Último inicio: <b>${esc(row.last_run_at)}</b></span>`);
+  if (row.last_scan_id) bits.push(`<span class="mono">${esc(row.last_scan_id)}</span>`);
+  const tg = row.last_telegram || {};
+  if (status === "done" && tg.at) {
+    if (tg.ok) bits.push(`<span class="agenda-tg-ok">Telegram enviado (${Number(tg.sent || 0)} mensaje(s))</span>`);
+    else if (tg.skipped) bits.push(`<span class="agenda-tg-warn">Telegram omitido: ${esc(tg.reason || "sin configurar")}</span>`);
+    else bits.push(`<span class="agenda-tg-err">Telegram con error: ${esc((tg.errors || [tg.reason]).filter(Boolean).join("; ") || "desconocido")}</span>`);
+  }
+  if (row.last_error) bits.push(`<span class="agenda-tg-err">${esc(row.last_error)}</span>`);
+  return bits.length > 1 ? `<div class="agenda-row-meta">${bits.join("")}</div>` : "";
+}
+
+function renderAgendaGrid() {
+  const data = state.agenda.data;
+  if (!data) {
+    return state.agenda.error
+      ? `<div class="note"><b>No se pudo cargar la agenda:</b> ${esc(state.agenda.error)}</div>`
+      : `<div class="muted small">Cargando agenda…</div>`;
+  }
+  const maxRows = Number(data.max_rows || 6);
+  const saved = data.schedules || [];
+  const actions = data.actions || [];
+  const recurrences = data.recurrences || [
+    { id: "once", label: "Una vez" },
+    { id: "daily", label: "Diaria" },
+    { id: "weekly", label: "Semanal" },
+    { id: "monthly", label: "Mensual" },
+  ];
+  const fallback = agendaDefaultDateTime();
+  const rows = [];
+  for (let i = 0; i < maxRows; i += 1) rows.push(saved[i] || null);
+  const anyAuth = saved.some((row) => row.authorization);
+  const scheduler = data.scheduler || {};
+  const outbox = data.outbox || [];
+  const lastOutbox = outbox[0];
+
+  const actionOptions = (selected) => actions.map((item) =>
+    `<option value="${esc(item.id)}"${item.id === selected ? " selected" : ""}>${esc(item.label)}</option>`,
+  ).join("");
+  const recurrenceOptions = (selected) => recurrences.map((item) =>
+    `<option value="${esc(item.id)}"${item.id === selected ? " selected" : ""}>${esc(item.label)}</option>`,
+  ).join("");
+  const dayOptions = (selected) => Array.from({ length: Number(data.day_max || 31) }, (_, i) => i + 1)
+    .map((day) => `<option value="${day}"${day === selected ? " selected" : ""}>${day}</option>`).join("");
+  const monthOptions = (selected) => AGENDA_MONTHS.map((name, index) =>
+    `<option value="${index + 1}"${index + 1 === selected ? " selected" : ""}>${esc(name)}</option>`,
+  ).join("");
+
+  const rowsHtml = rows.map((row, index) => {
+    const day = row?.day || fallback.day;
+    const month = row?.month || fallback.month;
+    const year = row?.year || fallback.year;
+    const time = row ? `${agendaPad2(row.hour)}:${agendaPad2(row.minute || 0)}` : fallback.time;
+    const action = row?.action || (actions[0]?.id || "quick");
+    const recurrence = row?.recurrence || "once";
+    const telegramChecked = row ? row.telegram !== false : true;
+    return `<div class="agenda-row-wrap" data-row-id="${esc(row?.id || "")}">
+      <div class="agenda-row">
+        <input class="agenda-input" data-field="target" type="text" value="${esc(row?.target || "")}" placeholder="192.168.1.0/24" autocomplete="off" spellcheck="false" aria-label="Fila ${index + 1}: IP o rango de red">
+        <select class="agenda-input" data-field="day" aria-label="Fila ${index + 1}: día (1-31)">${dayOptions(day)}</select>
+        <select class="agenda-input" data-field="month" aria-label="Fila ${index + 1}: mes">${monthOptions(month)}</select>
+        <input class="agenda-input" data-field="year" type="number" min="2020" max="2100" step="1" value="${year}" aria-label="Fila ${index + 1}: año">
+        <input class="agenda-input" data-field="time" type="time" step="60" value="${esc(time)}" aria-label="Fila ${index + 1}: hora">
+        <select class="agenda-input" data-field="action" aria-label="Fila ${index + 1}: acción">${actionOptions(action)}</select>
+        <select class="agenda-input" data-field="recurrence" aria-label="Fila ${index + 1}: recurrencia">${recurrenceOptions(recurrence)}</select>
+        <label class="agenda-tg-check" title="Enviar el informe y la alerta roja por Telegram"><input type="checkbox" data-field="telegram"${telegramChecked ? " checked" : ""}><span>TG</span></label>
+        <button class="icon-btn agenda-del" type="button" data-agenda-remove title="Vaciar / eliminar esta fila" aria-label="Vaciar fila ${index + 1}">✕</button>
+      </div>
+      ${row ? agendaRowMeta(row) : ""}
+    </div>`;
+  }).join("");
+
+  const lastSendHtml = lastOutbox
+    ? `<div class="agenda-last-send ${lastOutbox.ok ? "ok" : "err"}">Último envío Telegram: <b>${lastOutbox.ok ? "OK" : "error"}</b> · ${esc(lastOutbox.kind || "")}${lastOutbox.error ? ` · ${esc(lastOutbox.error)}` : ""} · ${esc(lastOutbox.created_at || "")}</div>`
+    : "";
+  const telegramHint = data.telegram?.configured
+    ? "Cada fila con TG activo envía el informe, la gráfica PNG, el HTML/PDF y la alerta roja si aparece un servicio, fallo o CVE nueva."
+    : "Añade ROVSKA_TELEGRAM_BOT_TOKEN y ROVSKA_TELEGRAM_CHAT_ID en .env, reinicia el panel y pulsa «Probar Telegram».";
+  const schedulerText = scheduler.enabled
+    ? `Planificador ${scheduler.thread_alive ? "activo" : "detenido"} · revisa cada ${Number(scheduler.poll_seconds || 15)} s${scheduler.last_tick ? ` · último chequeo ${esc(scheduler.last_tick)}` : ""}`
+    : "Planificador desactivado (ROVSKA_SCHEDULE_ENABLED=0)";
+
+  return `<div class="agenda-toolbar">
+      <div class="agenda-toolbar-status">
+        ${agendaTelegramChip(data.telegram || {})}
+        <span class="chip">Planificador <b>${scheduler.enabled ? (scheduler.thread_alive ? "activo" : "detenido") : "desactivado"}</b></span>
+        <span class="hint">${esc(schedulerText)}</span>
+      </div>
+      <div class="agenda-toolbar-actions">
+        <button class="btn small" type="button" data-action="agenda-tg-test"${data.telegram?.configured ? "" : " disabled"}>Probar Telegram</button>
+        <button class="btn small primary" type="button" data-action="agenda-open-sim">Simular informe</button>
+      </div>
+    </div>
+    ${state.agenda.error ? `<div class="note agenda-error"><b>Error:</b> ${esc(state.agenda.error)}</div>` : ""}
+    <div class="note agenda-note">Objetivo y fecha/hora local (día 1-31). El lanzamiento se programa según la fecha y hora elegidas; las fechas deben ser futuras al crear o mover una fila. Recurrencia: una vez, diaria, semanal (mismo día de la semana) o mensual (mismo día; si el mes no lo tiene, se usa el último día del mes). Se permiten hasta <b>${maxRows}</b> filas.</div>
+    <div class="agenda-grid" id="agenda-rows" role="grid" aria-label="Programación de escaneos">
+      <div class="agenda-row agenda-row-head" role="row">
+        <span>Objetivo (IP / rango de red)</span><span>Día</span><span>Mes</span><span>Año</span><span>Hora</span><span>Acción</span><span>Recurrencia</span><span title="Enviar por Telegram">TG</span><span></span>
+      </div>
+      ${rowsHtml}
+    </div>
+    <div class="agenda-footer">
+      <label class="check agenda-auth"><input type="checkbox" id="agenda-auth"${anyAuth ? " checked" : ""}> Autorización expresa para los objetivos de la agenda (necesaria para rangos públicos)</label>
+      <div class="agenda-footer-actions">
+        <span class="hint">${esc(telegramHint)}</span>
+        <button class="btn primary" type="button" data-action="agenda-save">Guardar agenda</button>
+      </div>
+      ${lastSendHtml}
+    </div>`;
+}
+
+function renderAgendaSimulation() {
+  const data = state.agenda.data;
+  if (!data) {
+    return state.agenda.error
+      ? `<div class="note"><b>No se pudo cargar la agenda:</b> ${esc(state.agenda.error)}</div>`
+      : `<div class="muted small">Cargando agenda…</div>`;
+  }
+  const scans = data.recent_scans || [];
+  if (!scans.length) {
+    return `<div class="note">No hay escaneos completados para simular. Lanza un escaneo o importa un informe y vuelve a intentarlo.</div>`;
+  }
+  if (!state.agenda.simScan || !scans.some((scan) => scan.id === state.agenda.simScan)) {
+    state.agenda.simScan = scans[0].id;
+  }
+  const options = scans.map((scan) => {
+    const risk = scan.risk?.score ?? 0;
+    const label = `${scan.target} · ${scan.profile} · ${scan.started_at} · riesgo ${risk}/100`;
+    return `<option value="${esc(scan.id)}"${scan.id === state.agenda.simScan ? " selected" : ""}>${esc(label)}</option>`;
+  }).join("");
+  const telegram = data.telegram || {};
+  const preview = state.agenda.preview;
+  let previewHtml = `<div class="agenda-sim-empty">Elige un escaneo y pulsa «Generar simulación». No se lanza ningún escaneo nuevo: se construye el informe con los datos reales y se añade un ejemplo de servicio, hallazgo y CVE nueva para probar la alerta roja.</div>`;
+  if (state.agenda.simLoading) {
+    previewHtml = `<div class="muted small">Generando simulación…</div>`;
+  } else if (state.agenda.previewError) {
+    previewHtml = `<div class="note"><b>Error:</b> ${esc(state.agenda.previewError)}</div>`;
+  } else if (preview) {
+    previewHtml = `<div class="agenda-sim-preview">${preview.preview_html || ""}</div>`;
+  }
+  return `<div class="agenda-toolbar">
+      <div class="agenda-toolbar-status">
+        ${agendaTelegramChip(telegram)}
+        <span class="chip">Simulación <b>no ejecuta escaneo</b></span>
+      </div>
+      <div class="agenda-toolbar-actions">
+        <button class="btn small" type="button" data-action="agenda-back-grid">Volver a programación</button>
+      </div>
+    </div>
+    <div class="agenda-sim-controls">
+      <div class="field">
+        <label for="agenda-sim-scan">Escaneo real de base</label>
+        <select id="agenda-sim-scan">${options}</select>
+      </div>
+      <label class="check agenda-sim-alert"><input type="checkbox" id="agenda-sim-alert"${state.agenda.simAlert ? " checked" : ""}> Simular alerta roja con servicio, hallazgo y CVE nuevos</label>
+      <button class="btn primary" type="button" data-action="agenda-simulate"${state.agenda.simLoading ? " disabled" : ""}>${state.agenda.simLoading ? "Generando…" : "Generar simulación"}</button>
+    </div>
+    ${previewHtml}`;
+}
+
+function renderAgenda() {
+  if (!agendaLayer) return;
+  if (!state.agenda.open) {
+    agendaLayer.hidden = true;
+    return;
+  }
+  agendaLayer.hidden = false;
+  for (const tab of agendaLayer.querySelectorAll("[data-agenda-tab]")) {
+    const active = tab.dataset.agendaTab === state.agenda.tab;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  agendaBody.innerHTML = state.agenda.tab === "sim" ? renderAgendaSimulation() : renderAgendaGrid();
+}
+
+async function loadSchedules() {
+  if (!state.agenda.data) state.agenda.loading = true;
+  try {
+    const data = await api("/api/schedules");
+    state.agenda.data = data;
+    state.agenda.error = "";
+    const scans = data.recent_scans || [];
+    if (!state.agenda.simScan || !scans.some((scan) => scan.id === state.agenda.simScan)) {
+      state.agenda.simScan = scans[0]?.id || "";
+    }
+  } catch (error) {
+    state.agenda.error = error.message;
+  } finally {
+    state.agenda.loading = false;
+    if (state.agenda.open) renderAgenda();
+  }
+}
+
+function openAgenda() {
+  if (!agendaLayer) return;
+  if (!modal.hidden) closeModal();
+  state.agenda.open = true;
+  state.agenda.tab = "grid";
+  state.agenda.previewError = "";
+  if (appRoot) {
+    appRoot.setAttribute("inert", "");
+    appRoot.setAttribute("aria-hidden", "true");
+  }
+  document.body.style.overflow = "hidden";
+  renderAgenda();
+  agendaPanel?.focus?.();
+  loadSchedules();
+}
+
+function closeAgenda() {
+  state.agenda.open = false;
+  state.agenda.preview = null;
+  state.agenda.previewError = "";
+  if (agendaLayer) agendaLayer.hidden = true;
+  if (appRoot) {
+    appRoot.removeAttribute("inert");
+    appRoot.removeAttribute("aria-hidden");
+  }
+  document.body.style.overflow = modal && !modal.hidden ? "hidden" : "";
+  $("#nav-agenda")?.focus?.();
+}
+
+async function saveAgenda() {
+  const container = document.getElementById("agenda-rows");
+  if (!container) return;
+  const rows = [];
+  for (const wrap of container.querySelectorAll(".agenda-row-wrap")) {
+    const id = wrap.dataset.rowId || "";
+    if (wrap.dataset.removed === "1") {
+      if (id) rows.push({ id, target: "" });
+      continue;
+    }
+    const value = (field) => wrap.querySelector(`[data-field="${field}"]`)?.value ?? "";
+    const target = String(value("target")).trim();
+    if (!target) {
+      if (id) rows.push({ id, target: "" });
+      continue;
+    }
+    const [hour, minute] = String(value("time") || "00:00").split(":");
+    const row = {
+      target,
+      day: Number(value("day")),
+      month: Number(value("month")),
+      year: Number(value("year")),
+      hour: Number(hour),
+      minute: Number(minute || 0),
+      action: value("action"),
+      recurrence: value("recurrence") || "once",
+      telegram: Boolean(wrap.querySelector('[data-field="telegram"]')?.checked),
+      enabled: true,
+    };
+    if (id) row.id = id;
+    rows.push(row);
+  }
+  const authorization = Boolean(document.getElementById("agenda-auth")?.checked);
+  const button = agendaLayer?.querySelector('[data-action="agenda-save"]');
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Guardando…";
+  }
+  try {
+    const result = await api("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify({ rows, authorization }),
+    });
+    toast(`Agenda guardada · ${Number(result.saved || 0)} fila(s)`);
+    state.agenda.error = "";
+    await loadSchedules();
+  } catch (error) {
+    toast(error.message, true);
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Guardar agenda";
+    }
+  }
+}
+
+async function simulateAgenda() {
+  const select = document.getElementById("agenda-sim-scan");
+  const alertBox = document.getElementById("agenda-sim-alert");
+  const scanId = select?.value || state.agenda.simScan || "";
+  const alert = alertBox ? alertBox.checked : state.agenda.simAlert;
+  state.agenda.simScan = scanId;
+  state.agenda.simAlert = alert;
+  state.agenda.simLoading = true;
+  state.agenda.previewError = "";
+  renderAgenda();
+  try {
+    const result = await api("/api/schedules/simulate", {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, alert }),
+    });
+    state.agenda.preview = result;
+  } catch (error) {
+    state.agenda.preview = null;
+    state.agenda.previewError = error.message;
+    toast(error.message, true);
+  } finally {
+    state.agenda.simLoading = false;
+    if (state.agenda.open) renderAgenda();
+  }
+}
+
+async function sendAgendaSimulation(button) {
+  const scanId = state.agenda.preview?.scan_id || state.agenda.simScan;
+  if (!scanId) {
+    toast("No hay escaneo para simular", true);
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Enviando a Telegram…";
+  }
+  try {
+    const result = await api("/api/telegram/simulation", {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, alert: state.agenda.simAlert }),
+    });
+    if (result.ok) {
+      toast(`Simulación enviada a Telegram · ${Number(result.sent?.sent || 0)} mensaje(s)`);
+    } else {
+      toast(result.error || "Telegram rechazó el envío", true);
+    }
+    await loadSchedules();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Enviar simulación a Telegram";
+    }
+  }
+}
+
+async function testTelegram(button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await api("/api/telegram/test", { method: "POST", body: "{}" });
+    if (result.ok) toast(`Telegram OK · mensaje ${result.message_id || "enviado"} a ${result.chat_hint || "chat"}`);
+    else toast(result.error || "Telegram no respondió correctamente", true);
+    await loadSchedules();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function appendLog(element, event) {
   if (!element) return;
   const line = document.createElement("div");
@@ -3728,6 +4140,10 @@ async function submitImport(form) {
 /* ---------- eventos ---------- */
 
 nav.addEventListener("click", (event) => {
+  if (event.target.closest("#nav-agenda")) {
+    openAgenda();
+    return;
+  }
   const button = event.target.closest(".nav-btn");
   if (!button || !button.dataset.view) return;
   state.listSortOpen = false;
@@ -3736,6 +4152,63 @@ nav.addEventListener("click", (event) => {
   setHash(state.view);
   render();
   window.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+agendaLayer?.addEventListener("click", (event) => {
+  if (event.target.closest("#agenda-close") || event.target.closest("[data-agenda-close]")) {
+    closeAgenda();
+    return;
+  }
+  const tab = event.target.closest("[data-agenda-tab]");
+  if (tab) {
+    state.agenda.tab = tab.dataset.agendaTab === "sim" ? "sim" : "grid";
+    state.agenda.previewError = "";
+    renderAgenda();
+    if (state.agenda.tab === "sim" && !state.agenda.preview && !state.agenda.simLoading) {
+      simulateAgenda();
+    }
+    return;
+  }
+  const remove = event.target.closest("[data-agenda-remove]");
+  if (remove) {
+    const wrap = remove.closest(".agenda-row-wrap");
+    if (!wrap) return;
+    wrap.dataset.removed = "1";
+    wrap.classList.add("removed");
+    for (const field of wrap.querySelectorAll(".agenda-row input, .agenda-row select")) {
+      if (field.dataset.field === "target") field.value = "";
+      field.disabled = true;
+    }
+    return;
+  }
+  const action = event.target.closest("[data-action]");
+  if (!action) return;
+  const kind = action.dataset.action;
+  if (kind === "agenda-save") {
+    saveAgenda();
+  } else if (kind === "agenda-open-sim") {
+    state.agenda.tab = "sim";
+    state.agenda.previewError = "";
+    renderAgenda();
+    if (!state.agenda.preview && !state.agenda.simLoading) simulateAgenda();
+  } else if (kind === "agenda-back-grid") {
+    state.agenda.tab = "grid";
+    renderAgenda();
+  } else if (kind === "agenda-simulate") {
+    simulateAgenda();
+  } else if (kind === "agenda-send-simulation") {
+    sendAgendaSimulation(action);
+  } else if (kind === "agenda-tg-test") {
+    testTelegram(action);
+  }
+});
+
+agendaLayer?.addEventListener("change", (event) => {
+  if (event.target.id === "agenda-sim-scan") {
+    state.agenda.simScan = event.target.value;
+  } else if (event.target.id === "agenda-sim-alert") {
+    state.agenda.simAlert = event.target.checked;
+  }
 });
 
 const activeStrip = document.getElementById("active-strip");
@@ -4146,6 +4619,11 @@ document.addEventListener("keydown", (event) => {
     closeModal();
     return;
   }
+  if (event.key === "Escape" && state.agenda.open) {
+    closeAgenda();
+    return;
+  }
+  if (state.agenda.open || !modal.hidden) return;
   if (typing) return;
   if (event.key === "/") {
     event.preventDefault();
@@ -4199,16 +4677,16 @@ window.addEventListener("beforeunload", () => {
   if (state.terminal.session) closeTerminal(true, true);
 });
 setInterval(() => {
-  if (document.hidden || !modal.hidden) return;
+  if (document.hidden || !modal.hidden || state.agenda.open) return;
   const tag = (document.activeElement?.tagName || "").toLowerCase();
   if (["input", "textarea", "select"].includes(tag)) return;
   load();
 }, 30000);
 setInterval(() => {
-  if (!document.hidden && modal.hidden && state.view === "tasks") loadTasks();
+  if (!document.hidden && modal.hidden && !state.agenda.open && state.view === "tasks") loadTasks();
 }, 5000);
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || state.agenda.open) return;
   if (state.view === "evidence") refreshEvidence();
   else if (state.view === "netmap" && !state.nm.timer) refreshNetmap();
 }, 8000);

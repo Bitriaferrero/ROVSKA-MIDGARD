@@ -35,7 +35,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import analyzer, compare, db, importer, integrations, orchestrator, proxmox, report, scanner, terminal
+from . import (
+    analyzer,
+    compare,
+    db,
+    importer,
+    integrations,
+    notify,
+    orchestrator,
+    proxmox,
+    report,
+    scanner,
+    scheduler,
+    schedules,
+    telegram,
+    terminal,
+)
 from .config import SETTINGS
 from .jobs import JOBS
 from .models import Host, Port, SEV_ORDER, SEV_WEIGHT, risk_meta
@@ -536,7 +551,65 @@ def _public_settings() -> dict:
         "data_dir": str(SETTINGS.data_dir),
         "api_token_required": bool(SETTINGS.api_token),
         "terminal": terminal.SESSIONS.status(),
+        "telegram": telegram.config_status(),
+        "scheduler": scheduler.status(),
+        "schedule_enabled": bool(SETTINGS.schedule_enabled),
     }
+
+
+def _schedules_payload() -> dict:
+    data = schedules.payload()
+    data["scheduler"] = scheduler.status()
+    runs = []
+    for row in db.query(
+        "SELECT * FROM schedule_runs ORDER BY started_at DESC, rowid DESC LIMIT 30"
+    ):
+        item = dict(row)
+        item["summary"] = db.json_loads(item.pop("summary_json", "{}"), {})
+        runs.append(item)
+    data["runs"] = runs
+    outbox = []
+    for row in db.query("SELECT * FROM telegram_outbox ORDER BY id DESC LIMIT 20"):
+        item = dict(row)
+        item["payload"] = db.json_loads(item.pop("payload_json", "{}"), {})
+        outbox.append(item)
+    data["outbox"] = outbox
+    data["recent_scans"] = db.query(
+        "SELECT id, target, profile, status, started_at, finished_at, stats_json "
+        "FROM scans WHERE status='done' ORDER BY started_at DESC, rowid DESC LIMIT 15"
+    )
+    for scan in data["recent_scans"]:
+        stats = db.json_loads(scan.pop("stats_json", "{}"), {}) or {}
+        scan["risk"] = stats.get("risk") or {}
+        scan["counts"] = stats.get("counts") or {}
+        scan["total_hosts"] = stats.get("total_hosts", 0)
+    return data
+
+
+def _latest_done_scan_id(preferred: str = "") -> str:
+    preferred = str(preferred or "").strip()
+    if preferred:
+        row = db.query_one(
+            "SELECT id, status FROM scans WHERE id=?", (preferred,)
+        )
+        if not row:
+            raise KeyError(f"escaneo no encontrado: {preferred}")
+        if row.get("status") != "done":
+            raise ValueError("el escaneo seleccionado no ha terminado correctamente")
+        return preferred
+    row = db.query_one(
+        "SELECT id FROM scans WHERE status='done' AND profile != 'import' "
+        "ORDER BY started_at DESC, rowid DESC LIMIT 1"
+    )
+    if row is None:
+        row = db.query_one(
+            "SELECT id FROM scans WHERE status='done' ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        )
+    if row is None:
+        raise ValueError(
+            "no hay escaneos completados para simular; lanza un escaneo o importa un informe"
+        )
+    return str(row["id"])
 
 
 TASK_STATUS_LABELS = {
@@ -1046,6 +1119,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not job:
                     return self.send_error_json(404, "trabajo no encontrado")
                 return self.send_json(200, job)
+            if path == "/api/schedules":
+                return self.send_json(200, _schedules_payload())
+            if path == "/api/telegram":
+                outbox = []
+                for row in db.query("SELECT * FROM telegram_outbox ORDER BY id DESC LIMIT 20"):
+                    item = dict(row)
+                    item["payload"] = db.json_loads(item.pop("payload_json", "{}"), {})
+                    outbox.append(item)
+                return self.send_json(
+                    200, {"telegram": telegram.config_status(), "outbox": outbox}
+                )
             if path == "/api/tasks":
                 return self.send_json(200, tasks_payload())
             if path.startswith("/reports/"):
@@ -1099,6 +1183,90 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json(limit=body_limit)
             if path == "/api/scans":
                 return self.start_scan(body)
+            if path == "/api/schedules":
+                rows = body.get("rows")
+                if rows is None:
+                    return self.send_error_json(400, "faltan las filas de la agenda")
+                saved = schedules.save_schedules(
+                    rows, authorization=bool(body.get("authorization"))
+                )
+                scheduler.wake()
+                return self.send_json(
+                    200, {"ok": True, "saved": len(saved), "schedules": saved}
+                )
+            if path.startswith("/api/schedules/") and path.endswith("/delete"):
+                schedule_id = unquote(
+                    path[len("/api/schedules/") : -len("/delete")].strip("/")
+                )
+                schedules.delete_schedule(schedule_id)
+                scheduler.wake()
+                return self.send_json(200, {"ok": True, "id": schedule_id})
+            if path == "/api/schedules/simulate":
+                scan_id = _latest_done_scan_id(str(body.get("scan_id") or ""))
+                action = str(body.get("action") or "").strip()
+                schedule_info = (
+                    {
+                        "id": "",
+                        "action": action,
+                        "action_label": schedules.action_label(action),
+                    }
+                    if action in schedules.ACTION_MAP
+                    else None
+                )
+                digest = notify.build_digest(
+                    scan_id,
+                    schedule=schedule_info,
+                    simulate_alert=body.get("alert", True) is not False,
+                )
+                return self.send_json(200, notify.preview_payload(digest))
+            if path == "/api/telegram/test":
+                try:
+                    result = telegram.send_test_message()
+                except telegram.TelegramError as exc:
+                    return self.send_json(200, {"ok": False, "error": str(exc)})
+                except Exception as exc:  # noqa: BLE001
+                    return self.send_json(200, {"ok": False, "error": str(exc)})
+                return self.send_json(200, result)
+            if path == "/api/telegram/simulation":
+                scan_id = _latest_done_scan_id(str(body.get("scan_id") or ""))
+                status = telegram.config_status()
+                if not status.get("configured"):
+                    return self.send_json(
+                        200,
+                        {
+                            "ok": False,
+                            "skipped": True,
+                            "error": status.get("reason") or "Telegram no configurado",
+                            "telegram": status,
+                        },
+                    )
+                action = str(body.get("action") or "").strip()
+                schedule_info = (
+                    {
+                        "id": "",
+                        "action": action,
+                        "action_label": schedules.action_label(action),
+                    }
+                    if action in schedules.ACTION_MAP
+                    else None
+                )
+                digest = notify.build_digest(
+                    scan_id,
+                    schedule=schedule_info,
+                    simulate_alert=body.get("alert", True) is not False,
+                )
+                sent = notify.send_digest(digest, simulated=True)
+                return self.send_json(
+                    200,
+                    {
+                        "ok": bool(sent.get("ok")),
+                        "scan_id": scan_id,
+                        "sent": sent,
+                        "telegram": telegram.config_status(),
+                        "error": "; ".join(sent.get("errors") or [])
+                        or sent.get("reason", ""),
+                    },
+                )
             if path == "/api/operations":
                 return self.start_operation(body)
             if path == "/api/import-report":
@@ -1687,6 +1855,14 @@ def serve(host: str | None = None, port: int | None = None, open_browser: bool =
     print(f"  Datos:   {SETTINGS.data_dir}")
     print(f"  Runner:  {SETTINGS.runner} ({SETTINGS.container if SETTINGS.runner == 'docker' else 'local'})")
     print(f"  Ataque:  {'HABILITADO' if SETTINGS.allow_attack else 'dry-run'}")
+    sched_started = scheduler.start()
+    tg = telegram.config_status()
+    print(
+        f"  Agenda:  {'activa cada ' + str(SETTINGS.schedule_poll) + 's' if sched_started else 'desactivada'}"
+    )
+    print(
+        f"  Telegram:{' configurado (' + tg.get('chat_hint', '') + ')' if tg.get('configured') else ' sin configurar (' + tg.get('reason', '') + ')'}"
+    )
     print("  Ctrl+C para parar")
     print("=" * 64)
     if open_browser:
@@ -1711,6 +1887,7 @@ def serve(host: str | None = None, port: int | None = None, open_browser: bool =
     finally:
         if installed:
             signal.signal(signal.SIGTERM, previous_term)
+        scheduler.stop()
         server.server_close()
         JOBS.shutdown()
         terminal.SESSIONS.close_all()

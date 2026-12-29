@@ -26,6 +26,7 @@ netmap/map/*.html
 
 # Configuración y secretos
 .env
+TOKEN
 *.log
 .DS_Store
 data/proxmox.json
