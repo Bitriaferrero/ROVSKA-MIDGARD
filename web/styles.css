@@ -1123,15 +1123,15 @@ details[open] summary { color: var(--primary); margin-bottom: 3px; }
 .agenda-grid { display: grid; gap: 6px; overflow-x: auto; padding-bottom: 3px; }
 .agenda-row {
   display: grid;
-  grid-template-columns: minmax(160px, 1.3fr) 62px 112px 78px 92px minmax(150px, 1.2fr) 106px 44px 32px;
-  gap: 7px; align-items: center; min-width: 1040px;
+  grid-template-columns: minmax(160px, 1.3fr) 86px minmax(130px, 1fr) 108px 236px 42px 32px;
+  gap: 7px; align-items: center; min-width: 920px;
 }
 .agenda-row-head {
   padding: 0 8px;
   color: var(--muted); font-size: 8.5px; letter-spacing: .1em; text-transform: uppercase;
 }
 .agenda-row-wrap {
-  min-width: 1040px; padding: 7px 8px; border: 1px solid var(--line);
+  min-width: 920px; padding: 7px 8px; border: 1px solid var(--line);
   border-radius: 9px; background: color-mix(in srgb, var(--panel-2) 55%, transparent);
   transition: border-color .15s, background .15s;
 }
@@ -1146,6 +1146,36 @@ details[open] summary { color: var(--primary); margin-bottom: 3px; }
 .agenda-input:disabled { opacity: .55; }
 .agenda-input[type="number"] { font-variant-numeric: tabular-nums; }
 .agenda-input[type="time"] { font-family: var(--mono); font-size: 10px; }
+.agenda-weekdays-wrap { min-width: 0; }
+.agenda-weekdays-wrap[hidden] { display: none; }
+.agenda-weekdays {
+  display: grid; grid-template-columns: repeat(7, 24px); gap: 6px;
+  align-items: end; justify-content: start;
+}
+.agenda-weekday {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  cursor: pointer; user-select: none;
+}
+.agenda-weekday-name {
+  color: var(--muted); font-size: 8.5px; font-weight: 700; letter-spacing: .04em;
+  line-height: 1;
+}
+.agenda-weekday input {
+  appearance: none; -webkit-appearance: none; margin: 0; padding: 0;
+  width: 22px; height: 22px; display: grid; place-items: center;
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: 4px;
+  color: var(--primary); cursor: pointer;
+}
+.agenda-weekday input:hover { border-color: var(--primary); }
+.agenda-weekday input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.agenda-weekday input:checked {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg));
+}
+.agenda-weekday input:checked::after {
+  content: "✕"; font-size: 12px; font-weight: 800; line-height: 1;
+}
+.agenda-weekday input:disabled { opacity: .5; cursor: default; }
 .agenda-tg-check {
   display: flex; align-items: center; justify-content: center; gap: 3px;
   font-size: 8.5px; color: var(--muted); cursor: pointer; user-select: none;

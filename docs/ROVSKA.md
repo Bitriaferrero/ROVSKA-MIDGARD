@@ -460,22 +460,28 @@ añade `attack`, `frameworks`, `operations`, `tools`, `stats`, `limitations` y
 - La opción **Agenda** (icono de calendario en la barra superior) abre un panel
   flotante en primer plano: el panel principal queda detrás, atenuado e
   inactivo (`inert`) hasta cerrarla con `Esc` o con la ✕.
-- Admite hasta **6 filas**. Cada fila tiene objetivo (IP, CIDR o rango),
-  **día (1-31)**, mes, año, hora local, una acción de la lista desplegable
-  (*Rápido* `quick`, *Completo* `full`, *Web* `web`, *Infraestructura*
-  `infra` o *Profundo* `deep`) y una recurrencia: *Una vez* (`once`, por
-  defecto), *Diaria* (`daily`), *Semanal* (`weekly`, anclada al día de la
-  semana de la fecha) o *Mensual* (`monthly`, mismo día del mes; si el mes no
-  tiene ese día, por ejemplo el 31 en febrero o abril, se usa el último día del
-  mes). La fecha/hora elegida fija el lanzamiento y la primera ocurrencia.
-  La casilla **TG** decide si esa fila envía el informe por Telegram.
+- Admite hasta **6 filas**. Cada fila tiene objetivo (IP, CIDR o rango), hora
+  local, una acción de la lista desplegable (*Rápido* `quick`, *Completo*
+  `full`, *Web* `web`, *Infraestructura* `infra` o *Profundo* `deep`), la
+  casilla **TG** (enviar el informe por Telegram) y una recurrencia con solo
+  dos opciones: *Una vez* (`once`) o *Semanal* (`weekly`). No hay campos de
+  día, mes ni año.
+  - **Una vez**: se lanza hoy a la hora elegida o mañana si esa hora ya pasó,
+    y se repite cada día a la misma hora mientras siga guardada.
+  - **Semanal**: muestra un grid de casillas cuadradas **L-M-X-J-V-S-D**
+    (1=lunes … 7=domingo); las casillas marcadas con una X son los días en que
+    se lanza el escaneo y las no marcadas se omiten. Debe marcarse al menos un
+    día y se repite cada semana, todos los meses, mientras siga guardada.
+  - Al crear una fila o cambiar su objetivo, hora, acción, recurrencia o días,
+    se reinicia el estado de la última ejecución y se fija un nuevo punto de
+    inicio para las ocurrencias.
 - `GET /api/schedules` devuelve agenda, acciones, recurrencias disponibles,
-  estado del planificador, próximas ejecuciones, últimos envíos a Telegram y
-  escaneos completados recientes.
+  días de la semana (`weekdays`), estado del planificador, próximas ejecuciones,
+  últimos envíos a Telegram y escaneos completados recientes.
   `POST /api/schedules` valida y guarda la agenda completa (máximo 6 filas);
-  `POST /api/schedules/<id>/delete` elimina una fila. Las fechas nuevas deben
-  ser futuras y los objetivos pasan el mismo control de alcance que un escaneo
-  manual (autorización expresa para rangos públicos).
+  `POST /api/schedules/<id>/delete` elimina una fila. Los objetivos pasan el
+  mismo control de alcance que un escaneo manual (autorización expresa para
+  rangos públicos).
 - El planificador (`rovvska/scheduler.py`) corre en un hilo demonio y revisa
   la agenda cada `ROVSKA_SCHEDULE_POLL_SECONDS` (15 s por defecto). Al vencer
   una fila reclama el slot de forma atómica en SQLite (`last_slot`) y encola el

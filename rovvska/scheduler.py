@@ -326,7 +326,7 @@ def tick(
                     continue
                 when = schedules.latest_occurrence(row, now)
                 if when is None:
-                    when = schedules.scheduled_datetime(row)
+                    continue
                 if state == "missed":
                     _mark_missed(row, when)
                     result["missed"].append(row["id"])

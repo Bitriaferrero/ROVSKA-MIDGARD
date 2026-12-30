@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from .config import SETTINGS
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _LOCK = threading.RLock()
 
 
@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     action              TEXT NOT NULL,
     profile             TEXT NOT NULL,
     recurrence          TEXT NOT NULL DEFAULT 'once',
+    weekdays            TEXT NOT NULL DEFAULT '',
     authorization       INTEGER NOT NULL DEFAULT 0,
     enabled             INTEGER NOT NULL DEFAULT 1,
     telegram            INTEGER NOT NULL DEFAULT 1,
@@ -287,6 +288,39 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE schedules ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'once'"
         )
+        schedule_cols.add("recurrence")
+    if schedule_cols and "weekdays" not in schedule_cols:
+        conn.execute(
+            "ALTER TABLE schedules ADD COLUMN weekdays TEXT NOT NULL DEFAULT ''"
+        )
+    if schedule_cols:
+        # La agenda actual solo mantiene "Una vez" (once) y "Semanal" (weekly).
+        conn.execute(
+            "UPDATE schedules SET recurrence='once', weekdays='' "
+            "WHERE recurrence IN ('daily','monthly')"
+        )
+        legacy_weekly = conn.execute(
+            "SELECT id, day, month, year, created_at FROM schedules "
+            "WHERE recurrence='weekly' AND COALESCE(weekdays, '')=''"
+        ).fetchall()
+        for row in legacy_weekly:
+            weekday = 0
+            try:
+                weekday = datetime(
+                    int(row["year"]), int(row["month"]), int(row["day"])
+                ).isoweekday()
+            except (TypeError, ValueError):
+                created = str(row["created_at"] or "").strip()
+                try:
+                    weekday = datetime.strptime(
+                        created[:19], "%Y-%m-%d %H:%M:%S"
+                    ).isoweekday()
+                except ValueError:
+                    weekday = 1
+            conn.execute(
+                "UPDATE schedules SET weekdays=? WHERE id=?",
+                (str(weekday), row["id"]),
+            )
 
 
 def execute(sql: str, params: tuple | list = ()) -> int:

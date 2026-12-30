@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import base64
-import calendar
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -37,11 +37,10 @@ def _reset() -> None:
             conn.execute(f"DELETE FROM {table}")
 
 
-def _future_slot(minutes: int = 10) -> datetime:
-    when = datetime.now().replace(second=0, microsecond=0) + timedelta(minutes=minutes)
-    if when.day > schedules.DAY_MAX:
-        when = when.replace(day=15) + timedelta(days=32)
-        when = when.replace(day=15)
+def _next_run(row: dict, now: datetime | None = None) -> datetime:
+    when = schedules.next_occurrence(row, now or datetime.now())
+    if when is None:
+        raise AssertionError("la fila no tiene próxima ejecución")
     return when
 
 
@@ -149,18 +148,7 @@ class ScheduleCrudTests(unittest.TestCase):
     def setUp(self) -> None:
         _reset()
 
-    def _future_day31(self) -> dict:
-        today = datetime.now()
-        year, month = today.year, today.month
-        for _ in range(13):
-            month += 1
-            if month > 12:
-                year, month = year + 1, 1
-            if calendar.monthrange(year, month)[1] == 31:
-                return {"year": year, "month": month, "day": 31, "hour": 10, "minute": 0}
-        raise AssertionError("no se encontró un mes futuro con día 31")
-
-    def test_actions_and_validation(self) -> None:
+    def test_actions_weekdays_and_validation(self) -> None:
         labels = [item["label"] for item in schedules.ACTIONS]
         self.assertEqual(
             labels,
@@ -172,75 +160,94 @@ class ScheduleCrudTests(unittest.TestCase):
         )
         self.assertEqual(
             [item["id"] for item in schedules.RECURRENCES],
-            ["once", "daily", "weekly", "monthly"],
+            ["once", "weekly"],
         )
-        self.assertEqual(schedules.DAY_MAX, 31)
-        when = _future_slot(30)
+        self.assertEqual(
+            [item["label"] for item in schedules.RECURRENCES],
+            ["Una vez", "Semanal"],
+        )
+        self.assertEqual([item["id"] for item in schedules.WEEKDAYS], list(range(1, 8)))
+        self.assertEqual(
+            [item["letter"] for item in schedules.WEEKDAYS],
+            ["L", "M", "X", "J", "V", "S", "D"],
+        )
+        self.assertFalse(hasattr(schedules, "DAY_MAX"))
         row = {
             "target": "192.168.1.0/24",
-            "day": when.day,
-            "month": when.month,
-            "year": when.year,
-            "hour": when.hour,
-            "minute": when.minute,
+            "hour": 10,
+            "minute": 30,
             "action": "quick",
-            "recurrence": "daily",
+            "recurrence": "once",
             "telegram": True,
         }
         saved = schedules.save_schedules([row], authorization=True)
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0]["profile"], "quick")
         self.assertEqual(saved[0]["action_label"], "Rápido")
-        self.assertEqual(saved[0]["recurrence"], "daily")
-        self.assertEqual(saved[0]["recurrence_label"], "Diaria")
-        self.assertEqual(saved[0]["day"], when.day)
+        self.assertEqual(saved[0]["recurrence"], "once")
+        self.assertEqual(saved[0]["recurrence_label"], "Una vez")
+        self.assertEqual(saved[0]["weekdays"], [])
+        self.assertTrue(saved[0]["next_run_at"])
         self.assertTrue(saved[0]["authorization"])
         self.assertEqual(
-            schedules.payload()["recurrences"][0]["id"], "once"
+            [item["id"] for item in schedules.payload()["recurrences"]],
+            ["once", "weekly"],
         )
 
-        day31 = dict(row, **self._future_day31())
-        saved31 = schedules.save_schedules([day31], authorization=True)
-        self.assertEqual(saved31[0]["day"], 31)
+        weekly = dict(
+            row,
+            target="192.168.1.1",
+            recurrence="weekly",
+            weekdays=[1, 3, 5],
+        )
+        saved_weekly = schedules.save_schedules(
+            [dict(row, id=saved[0]["id"]), weekly], authorization=True
+        )
+        self.assertEqual(len(saved_weekly), 2)
+        weekly_row = next(item for item in saved_weekly if item["target"] == "192.168.1.1")
+        self.assertEqual(weekly_row["recurrence"], "weekly")
+        self.assertEqual(weekly_row["recurrence_label"], "Semanal")
+        self.assertEqual(weekly_row["weekdays"], [1, 3, 5])
+        self.assertEqual(weekly_row["weekdays_label"], "Lun, Mié, Vie")
+        self.assertTrue(weekly_row["next_run_at"])
 
-        with self.assertRaises(ValueError):
-            schedules.save_schedules([dict(row, day=32)], authorization=True)
-        feb31 = dict(row, **self._future_day31())
-        feb31["month"] = 2
-        with self.assertRaises(ValueError):
-            schedules.save_schedules([feb31], authorization=True)
         with self.assertRaises(ValueError):
             schedules.save_schedules([dict(row, action="desconocida")], authorization=True)
+        for legacy in ("daily", "monthly", "anual"):
+            with self.assertRaises(ValueError):
+                schedules.save_schedules([dict(row, recurrence=legacy)], authorization=True)
         with self.assertRaises(ValueError):
-            schedules.save_schedules([dict(row, recurrence="anual")], authorization=True)
+            schedules.save_schedules(
+                [dict(weekly, weekdays=[])], authorization=True
+            )
         with self.assertRaises(ValueError):
-            schedules.save_schedules([row] * 7, authorization=True)
-        past = dict(row, year=2020, month=1, day=1, hour=0, minute=0)
+            schedules.save_schedules(
+                [dict(weekly, weekdays=[0])], authorization=True
+            )
         with self.assertRaises(ValueError):
-            schedules.save_schedules([past], authorization=True)
+            schedules.save_schedules(
+                [dict(weekly, weekdays="1,8")], authorization=True
+            )
+        with self.assertRaises(ValueError):
+            schedules.save_schedules(
+                [dict(row, target="10.0.0.1")] * 7, authorization=True
+            )
         # Un error de validación deja intacta la agenda.
-        self.assertEqual(len(schedules.list_schedules()), 1)
+        self.assertEqual(len(schedules.list_schedules()), 2)
 
     def test_delete_by_empty_target_and_validate_profile(self) -> None:
-        when = _future_slot(30)
         saved = schedules.save_schedules(
             [
                 {
                     "target": "10.0.0.10",
-                    "day": when.day,
-                    "month": when.month,
-                    "year": when.year,
-                    "hour": when.hour,
-                    "minute": when.minute,
+                    "hour": 10,
+                    "minute": 0,
                     "action": "web",
                 },
                 {
                     "target": "10.0.0.0/24",
-                    "day": when.day,
-                    "month": when.month,
-                    "year": when.year,
-                    "hour": when.hour,
-                    "minute": when.minute,
+                    "hour": 10,
+                    "minute": 0,
                     "action": "full",
                 },
             ]
@@ -253,123 +260,172 @@ class ScheduleCrudTests(unittest.TestCase):
                 {
                     "id": second["id"],
                     "target": second["target"],
-                    "day": second["day"],
-                    "month": second["month"],
-                    "year": second["year"],
                     "hour": second["hour"],
                     "minute": second["minute"],
                     "action": second["action"],
+                    "recurrence": second["recurrence"],
                 },
             ]
         )
         self.assertEqual(len(remaining), 1)
         self.assertEqual(remaining[0]["target"], "10.0.0.0/24")
 
+    def test_core_edit_resets_last_run_and_keeps_when_toggling_telegram(self) -> None:
+        saved = schedules.save_schedules(
+            [{
+                "target": "10.0.0.10",
+                "hour": 10,
+                "minute": 0,
+                "action": "quick",
+                "recurrence": "once",
+            }]
+        )[0]
+        with db.tx() as conn:
+            conn.execute(
+                "UPDATE schedules SET last_status='done', last_slot='2026-01-01T10:00', "
+                "last_run_at='2026-01-01 10:00:00', created_at='2026-01-01 09:00:00' WHERE id=?",
+                (saved["id"],),
+            )
+        same = schedules.save_schedules(
+            [{
+                "id": saved["id"],
+                "target": "10.0.0.10",
+                "hour": 10,
+                "minute": 0,
+                "action": "quick",
+                "recurrence": "once",
+                "telegram": False,
+            }]
+        )[0]
+        self.assertEqual(same["last_status"], "done")
+        self.assertEqual(same["created_at"], "2026-01-01 09:00:00")
+        self.assertFalse(same["telegram"])
+        changed = schedules.save_schedules(
+            [{
+                "id": saved["id"],
+                "target": "10.0.0.10",
+                "hour": 11,
+                "minute": 0,
+                "action": "quick",
+                "recurrence": "once",
+            }]
+        )[0]
+        self.assertEqual(changed["last_status"], "")
+        self.assertNotEqual(changed["created_at"], "2026-01-01 09:00:00")
+
 
 class RecurrenceTests(unittest.TestCase):
-    def test_daily_weekly_and_monthly_helpers(self) -> None:
-        daily = {
-            "year": 2026, "month": 1, "day": 10, "hour": 9, "minute": 30,
-            "recurrence": "daily",
-        }
-        self.assertEqual(
-            schedules.latest_occurrence(daily, datetime(2026, 1, 12, 9, 29)),
-            datetime(2026, 1, 11, 9, 30),
-        )
-        self.assertEqual(
-            schedules.latest_occurrence(daily, datetime(2026, 1, 12, 9, 30)),
-            datetime(2026, 1, 12, 9, 30),
-        )
-        self.assertEqual(
-            schedules.next_occurrence(daily, datetime(2026, 1, 12, 9, 30)),
-            datetime(2026, 1, 13, 9, 30),
-        )
-        self.assertIsNone(schedules.latest_occurrence(daily, datetime(2026, 1, 9, 9, 30)))
-        self.assertEqual(
-            schedules.next_occurrence(daily, datetime(2026, 1, 9, 9, 30)),
-            datetime(2026, 1, 10, 9, 30),
-        )
+    def test_parse_weekdays(self) -> None:
+        self.assertEqual(schedules.parse_weekdays("5, 1, 3,3"), [1, 3, 5])
+        self.assertEqual(schedules.parse_weekdays([7, 2]), [2, 7])
+        self.assertEqual(schedules.parse_weekdays(""), [])
+        for bad in ("0", "8", "1,abc", "lunes", True):
+            with self.assertRaises(ValueError):
+                schedules.parse_weekdays(bad)
 
-        weekly = {
-            "year": 2026, "month": 1, "day": 5, "hour": 8, "minute": 0,
-            "recurrence": "weekly",
-        }
-        # 5 de enero de 2026 es lunes; la semana siguiente es el 12.
-        self.assertEqual(
-            schedules.latest_occurrence(weekly, datetime(2026, 1, 12, 8, 5)),
-            datetime(2026, 1, 12, 8, 0),
-        )
-        self.assertEqual(
-            schedules.next_occurrence(weekly, datetime(2026, 1, 12, 8, 5)),
-            datetime(2026, 1, 19, 8, 0),
-        )
-        row = dict(weekly, enabled=1, last_status="", last_slot="")
-        self.assertEqual(
-            schedules.due_state(row, datetime(2026, 1, 12, 8, 5)),
-            "due",
-        )
-        self.assertEqual(
-            schedules.due_state(row, datetime(2026, 1, 12, 9, 0)),
-            "missed",
-        )
-
-        monthly = {
-            "year": 2026, "month": 1, "day": 31, "hour": 9, "minute": 0,
-            "recurrence": "monthly",
-        }
-        # Febrero y abril no tienen día 31: se usa el último día del mes.
-        self.assertEqual(
-            schedules.next_occurrence(monthly, datetime(2026, 2, 1, 10, 0)),
-            datetime(2026, 2, 28, 9, 0),
-        )
-        self.assertEqual(
-            schedules.latest_occurrence(monthly, datetime(2026, 2, 28, 9, 1)),
-            datetime(2026, 2, 28, 9, 0),
-        )
-        self.assertEqual(
-            schedules.next_occurrence(monthly, datetime(2026, 2, 28, 9, 1)),
-            datetime(2026, 3, 31, 9, 0),
-        )
-        self.assertEqual(
-            schedules.next_occurrence(monthly, datetime(2026, 3, 31, 10, 0)),
-            datetime(2026, 4, 30, 9, 0),
-        )
-        self.assertEqual(
-            schedules.latest_occurrence(monthly, datetime(2026, 4, 30, 10, 0)),
-            datetime(2026, 4, 30, 9, 0),
-        )
-
+    def test_once_runs_daily_from_anchor(self) -> None:
         once = {
-            "year": 2026, "month": 1, "day": 10, "hour": 9, "minute": 0,
-            "recurrence": "once",
+            "hour": 9, "minute": 0, "recurrence": "once",
+            "created_at": "2026-01-10 08:00:00",
         }
+        # Hoy aún no ha llegado la hora: no hay ocurrencia pasada válida.
         self.assertIsNone(
-            schedules.next_occurrence(once, datetime(2026, 1, 10, 9, 1))
+            schedules.latest_occurrence(once, datetime(2026, 1, 10, 8, 59))
         )
         self.assertEqual(
             schedules.next_occurrence(once, datetime(2026, 1, 10, 8, 59)),
             datetime(2026, 1, 10, 9, 0),
         )
+        self.assertEqual(
+            schedules.latest_occurrence(once, datetime(2026, 1, 10, 9, 1)),
+            datetime(2026, 1, 10, 9, 0),
+        )
+        # Se repite cada día a la misma hora mientras siga guardada.
+        self.assertEqual(
+            schedules.latest_occurrence(once, datetime(2026, 1, 12, 10, 0)),
+            datetime(2026, 1, 12, 9, 0),
+        )
+        self.assertEqual(
+            schedules.next_occurrence(once, datetime(2026, 1, 12, 9, 0)),
+            datetime(2026, 1, 13, 9, 0),
+        )
+        # Si se crea después de la hora elegida, la primera es al día siguiente.
+        late = dict(once, created_at="2026-01-10 09:30:00")
+        self.assertIsNone(
+            schedules.latest_occurrence(late, datetime(2026, 1, 10, 10, 0))
+        )
+        self.assertEqual(
+            schedules.next_occurrence(late, datetime(2026, 1, 10, 10, 0)),
+            datetime(2026, 1, 11, 9, 0),
+        )
 
-    def test_daily_schedule_runs_each_day(self) -> None:
+    def test_weekly_only_selected_weekdays(self) -> None:
+        # 5 de enero de 2026 es lunes; se marcan lunes, miércoles y viernes.
+        weekly = {
+            "hour": 8, "minute": 0, "recurrence": "weekly",
+            "weekdays": "1,3,5", "created_at": "2026-01-01 00:00:00",
+        }
+        self.assertIsNone(
+            schedules.latest_occurrence(weekly, datetime(2025, 12, 31, 10, 0))
+        )
+        # Jueves 8: la última fue el miércoles 7; la próxima es el viernes 9.
+        self.assertEqual(
+            schedules.latest_occurrence(weekly, datetime(2026, 1, 8, 10, 0)),
+            datetime(2026, 1, 7, 8, 0),
+        )
+        self.assertEqual(
+            schedules.next_occurrence(weekly, datetime(2026, 1, 8, 10, 0)),
+            datetime(2026, 1, 9, 8, 0),
+        )
+        self.assertEqual(
+            schedules.next_occurrence(weekly, datetime(2026, 1, 9, 7, 0)),
+            datetime(2026, 1, 9, 8, 0),
+        )
+        self.assertEqual(
+            schedules.latest_occurrence(weekly, datetime(2026, 1, 9, 9, 0)),
+            datetime(2026, 1, 9, 8, 0),
+        )
+        self.assertEqual(
+            schedules.next_occurrence(weekly, datetime(2026, 1, 9, 9, 0)),
+            datetime(2026, 1, 12, 8, 0),
+        )
+        row = dict(weekly, enabled=1, last_status="", last_slot="")
+        self.assertEqual(
+            schedules.due_state(row, datetime(2026, 1, 9, 8, 5)), "due"
+        )
+        self.assertEqual(
+            schedules.due_state(row, datetime(2026, 1, 9, 9, 0)), "missed"
+        )
+        done = dict(row, last_slot=schedules.slot_key(datetime(2026, 1, 9, 8, 0)))
+        self.assertEqual(
+            schedules.due_state(done, datetime(2026, 1, 10, 9, 0)), "done"
+        )
+        no_days = dict(weekly, weekdays="")
+        self.assertIsNone(
+            schedules.latest_occurrence(no_days, datetime(2026, 1, 9, 9, 0))
+        )
+        self.assertIsNone(
+            schedules.next_occurrence(no_days, datetime(2026, 1, 9, 9, 0))
+        )
+
+    def test_once_schedule_runs_each_day(self) -> None:
         _reset()
-        base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0) + timedelta(days=3)
         saved = schedules.save_schedules(
             [
                 {
                     "target": "10.0.0.10",
-                    "day": base.day,
-                    "month": base.month,
-                    "year": base.year,
-                    "hour": base.hour,
-                    "minute": base.minute,
+                    "hour": 10,
+                    "minute": 0,
                     "action": "quick",
-                    "recurrence": "daily",
+                    "recurrence": "once",
                 }
             ]
         )[0]
+        first_when = _next_run(schedules.raw_schedules()[0])
         queued = []
-        first = scheduler.tick(now=base + timedelta(minutes=1), submit=queued.append)
+        early = scheduler.tick(now=first_when - timedelta(minutes=1), submit=queued.append)
+        self.assertEqual(early["queued"], [])
+        first = scheduler.tick(now=first_when + timedelta(minutes=1), submit=queued.append)
         self.assertEqual(len(first["queued"]), 1)
         self.assertEqual(len(queued), 1)
         with db.tx() as conn:
@@ -377,15 +433,99 @@ class RecurrenceTests(unittest.TestCase):
                 "UPDATE schedules SET last_status='done' WHERE id=?", (saved["id"],)
             )
         second = scheduler.tick(
-            now=base + timedelta(days=1, minutes=1), submit=queued.append
+            now=first_when + timedelta(days=1, minutes=1), submit=queued.append
         )
         self.assertEqual(len(second["queued"]), 1)
         self.assertEqual(len(queued), 2)
         stored = schedules.get_raw(saved["id"])
         self.assertEqual(
             stored["last_slot"],
-            schedules.slot_key(base + timedelta(days=1)),
+            schedules.slot_key(first_when + timedelta(days=1)),
         )
+
+    def test_weekly_schedule_only_runs_selected_days(self) -> None:
+        _reset()
+        saved = schedules.save_schedules(
+            [
+                {
+                    "target": "10.0.0.10",
+                    "hour": 10,
+                    "minute": 0,
+                    "action": "quick",
+                    "recurrence": "weekly",
+                    "weekdays": [3],  # solo miércoles
+                }
+            ]
+        )[0]
+        when = _next_run(schedules.raw_schedules()[0])
+        self.assertEqual(when.isoweekday(), 3)
+        queued = []
+        scheduler.tick(now=when + timedelta(minutes=1), submit=queued.append)
+        self.assertEqual(len(queued), 1)
+        with db.tx() as conn:
+            conn.execute(
+                "UPDATE schedules SET last_status='done' WHERE id=?", (saved["id"],)
+            )
+        # El jueves no está marcado: se omite el escaneo.
+        omitted = scheduler.tick(
+            now=when + timedelta(days=1, minutes=1), submit=queued.append
+        )
+        self.assertEqual(omitted["queued"], [])
+        self.assertEqual(len(queued), 1)
+        # A la semana siguiente vuelve a lanzarse el miércoles.
+        next_week = scheduler.tick(
+            now=when + timedelta(days=7, minutes=1), submit=queued.append
+        )
+        self.assertEqual(len(next_week["queued"]), 1)
+        self.assertEqual(len(queued), 2)
+        stored = schedules.get_raw(saved["id"])
+        self.assertEqual(
+            stored["last_slot"],
+            schedules.slot_key(when + timedelta(days=7)),
+        )
+
+
+class MigrationTests(unittest.TestCase):
+    def test_migrate_legacy_schedules(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(
+            """
+            CREATE TABLE tool_runs (id TEXT PRIMARY KEY, meta_json TEXT NOT NULL DEFAULT '{}');
+            CREATE TABLE schedules (
+                id TEXT PRIMARY KEY,
+                day INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                year INTEGER NOT NULL,
+                recurrence TEXT NOT NULL DEFAULT 'once',
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        rows = [
+            ("legacy-weekly", 30, 12, 2026, "weekly", "2026-12-29 10:00:00"),
+            ("legacy-daily", 2, 1, 2026, "daily", "2026-01-01 10:00:00"),
+            ("legacy-monthly", 15, 1, 2026, "monthly", "2026-01-01 10:00:00"),
+            ("legacy-weekly-baddate", 31, 2, 2026, "weekly", "2026-01-05 08:00:00"),
+        ]
+        conn.executemany(
+            "INSERT INTO schedules (id, day, month, year, recurrence, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            rows,
+        )
+        db._migrate(conn)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(schedules)")}
+        self.assertIn("weekdays", columns)
+        migrated = {
+            row["id"]: row for row in conn.execute("SELECT * FROM schedules")
+        }
+        self.assertEqual(migrated["legacy-weekly"]["recurrence"], "weekly")
+        self.assertEqual(migrated["legacy-weekly"]["weekdays"], "3")
+        self.assertEqual(migrated["legacy-weekly-baddate"]["weekdays"], "1")
+        self.assertEqual(migrated["legacy-daily"]["recurrence"], "once")
+        self.assertEqual(migrated["legacy-daily"]["weekdays"], "")
+        self.assertEqual(migrated["legacy-monthly"]["recurrence"], "once")
+        self.assertEqual(migrated["legacy-monthly"]["weekdays"], "")
 
 
 class SchedulerTests(unittest.TestCase):
@@ -393,15 +533,12 @@ class SchedulerTests(unittest.TestCase):
         _reset()
 
     def _save_row(self, target: str = "10.0.0.0/24", **overrides) -> dict:
-        when = _future_slot(10)
         row = {
             "target": target,
-            "day": when.day,
-            "month": when.month,
-            "year": when.year,
-            "hour": when.hour,
-            "minute": when.minute,
+            "hour": 10,
+            "minute": 0,
             "action": "full",
+            "recurrence": "once",
             "telegram": True,
         }
         row.update(overrides)
@@ -409,7 +546,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_due_state_and_tick_claim_once(self) -> None:
         row = self._save_row()
-        when = schedules.scheduled_datetime(schedules.raw_schedules()[0])
+        when = _next_run(schedules.raw_schedules()[0])
         self.assertEqual(schedules.due_state(schedules.raw_schedules()[0], when - timedelta(minutes=1)), "not_due")
 
         queued = []
@@ -434,7 +571,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_missed_window_is_not_launched(self) -> None:
         row = self._save_row()
-        when = schedules.scheduled_datetime(schedules.raw_schedules()[0])
+        when = _next_run(schedules.raw_schedules()[0])
         queued = []
         result = scheduler.tick(now=when + timedelta(hours=2), submit=queued.append)
         self.assertEqual(queued, [])
@@ -447,7 +584,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_execute_scheduled_sends_and_finalizes(self) -> None:
         row = self._save_row(target="10.0.0.0/24")
-        when = schedules.scheduled_datetime(schedules.raw_schedules()[0])
+        when = _next_run(schedules.raw_schedules()[0])
         queued = []
         scheduler.tick(now=when + timedelta(minutes=1), submit=queued.append)
         job = queued[0]

@@ -2178,10 +2178,6 @@ function closeModal() {
 
 /* ---------- agenda de escaneos (panel flotante) ---------- */
 
-const AGENDA_MONTHS = [
-  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
-];
 const AGENDA_STATUS_CLASS = {
   "": "idle",
   queued: "queued",
@@ -2196,15 +2192,8 @@ function agendaPad2(value) {
   return String(Number(value) || 0).padStart(2, "0");
 }
 
-function agendaDefaultDateTime() {
-  const now = new Date();
-  const when = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
-  return {
-    day: when.getDate(),
-    month: when.getMonth() + 1,
-    year: when.getFullYear(),
-    time: `${agendaPad2(when.getHours())}:${agendaPad2(when.getMinutes())}`,
-  };
+function agendaDefaultTime() {
+  return "09:00";
 }
 
 function agendaTelegramChip(telegram) {
@@ -2223,6 +2212,7 @@ function agendaRowMeta(row) {
     bits.push(`<span class="agenda-status idle">Sin ejecutar</span>`);
   }
   if (row.recurrence_label) bits.push(`<span>Recurrencia: <b>${esc(row.recurrence_label)}</b></span>`);
+  if (row.weekdays_label) bits.push(`<span>Días: <b>${esc(row.weekdays_label)}</b></span>`);
   if (row.next_run_at) bits.push(`<span>Próxima ejecución: <b>${esc(row.next_run_at)}</b></span>`);
   if (row.last_run_at) bits.push(`<span>Último inicio: <b>${esc(row.last_run_at)}</b></span>`);
   if (row.last_scan_id) bits.push(`<span class="mono">${esc(row.last_scan_id)}</span>`);
@@ -2248,11 +2238,18 @@ function renderAgendaGrid() {
   const actions = data.actions || [];
   const recurrences = data.recurrences || [
     { id: "once", label: "Una vez" },
-    { id: "daily", label: "Diaria" },
     { id: "weekly", label: "Semanal" },
-    { id: "monthly", label: "Mensual" },
   ];
-  const fallback = agendaDefaultDateTime();
+  const weekdays = data.weekdays || [
+    { id: 1, letter: "L", label: "Lunes" },
+    { id: 2, letter: "M", label: "Martes" },
+    { id: 3, letter: "X", label: "Miércoles" },
+    { id: 4, letter: "J", label: "Jueves" },
+    { id: 5, letter: "V", label: "Viernes" },
+    { id: 6, letter: "S", label: "Sábado" },
+    { id: 7, letter: "D", label: "Domingo" },
+  ];
+  const fallbackTime = agendaDefaultTime();
   const rows = [];
   for (let i = 0; i < maxRows; i += 1) rows.push(saved[i] || null);
   const anyAuth = saved.some((row) => row.authorization);
@@ -2266,29 +2263,25 @@ function renderAgendaGrid() {
   const recurrenceOptions = (selected) => recurrences.map((item) =>
     `<option value="${esc(item.id)}"${item.id === selected ? " selected" : ""}>${esc(item.label)}</option>`,
   ).join("");
-  const dayOptions = (selected) => Array.from({ length: Number(data.day_max || 31) }, (_, i) => i + 1)
-    .map((day) => `<option value="${day}"${day === selected ? " selected" : ""}>${day}</option>`).join("");
-  const monthOptions = (selected) => AGENDA_MONTHS.map((name, index) =>
-    `<option value="${index + 1}"${index + 1 === selected ? " selected" : ""}>${esc(name)}</option>`,
-  ).join("");
-
   const rowsHtml = rows.map((row, index) => {
-    const day = row?.day || fallback.day;
-    const month = row?.month || fallback.month;
-    const year = row?.year || fallback.year;
-    const time = row ? `${agendaPad2(row.hour)}:${agendaPad2(row.minute || 0)}` : fallback.time;
+    const time = row ? `${agendaPad2(row.hour)}:${agendaPad2(row.minute || 0)}` : fallbackTime;
     const action = row?.action || (actions[0]?.id || "quick");
     const recurrence = row?.recurrence || "once";
+    const selectedDays = new Set((row?.weekdays || []).map(Number));
     const telegramChecked = row ? row.telegram !== false : true;
-    return `<div class="agenda-row-wrap" data-row-id="${esc(row?.id || "")}">
+    const weekdayBoxes = weekdays.map((item) => `<label class="agenda-weekday" title="${esc(item.label)}">
+          <span class="agenda-weekday-name" aria-hidden="true">${esc(item.letter || item.short || "")}</span>
+          <input type="checkbox" data-field="weekday" value="${Number(item.id)}"${selectedDays.has(Number(item.id)) ? " checked" : ""} aria-label="${esc(item.label)}">
+        </label>`).join("");
+    return `<div class="agenda-row-wrap${recurrence === "weekly" ? " is-weekly" : ""}" data-row-id="${esc(row?.id || "")}">
       <div class="agenda-row">
         <input class="agenda-input" data-field="target" type="text" value="${esc(row?.target || "")}" placeholder="192.168.1.0/24" autocomplete="off" spellcheck="false" aria-label="Fila ${index + 1}: IP o rango de red">
-        <select class="agenda-input" data-field="day" aria-label="Fila ${index + 1}: día (1-31)">${dayOptions(day)}</select>
-        <select class="agenda-input" data-field="month" aria-label="Fila ${index + 1}: mes">${monthOptions(month)}</select>
-        <input class="agenda-input" data-field="year" type="number" min="2020" max="2100" step="1" value="${year}" aria-label="Fila ${index + 1}: año">
         <input class="agenda-input" data-field="time" type="time" step="60" value="${esc(time)}" aria-label="Fila ${index + 1}: hora">
         <select class="agenda-input" data-field="action" aria-label="Fila ${index + 1}: acción">${actionOptions(action)}</select>
         <select class="agenda-input" data-field="recurrence" aria-label="Fila ${index + 1}: recurrencia">${recurrenceOptions(recurrence)}</select>
+        <div class="agenda-weekdays-wrap"${recurrence === "weekly" ? "" : " hidden"}>
+          <div class="agenda-weekdays" role="group" aria-label="Fila ${index + 1}: días de la semana">${weekdayBoxes}</div>
+        </div>
         <label class="agenda-tg-check" title="Enviar el informe y la alerta roja por Telegram"><input type="checkbox" data-field="telegram"${telegramChecked ? " checked" : ""}><span>TG</span></label>
         <button class="icon-btn agenda-del" type="button" data-agenda-remove title="Vaciar / eliminar esta fila" aria-label="Vaciar fila ${index + 1}">✕</button>
       </div>
@@ -2318,10 +2311,10 @@ function renderAgendaGrid() {
       </div>
     </div>
     ${state.agenda.error ? `<div class="note agenda-error"><b>Error:</b> ${esc(state.agenda.error)}</div>` : ""}
-    <div class="note agenda-note">Objetivo y fecha/hora local (día 1-31). El lanzamiento se programa según la fecha y hora elegidas; las fechas deben ser futuras al crear o mover una fila. Recurrencia: una vez, diaria, semanal (mismo día de la semana) o mensual (mismo día; si el mes no lo tiene, se usa el último día del mes). Se permiten hasta <b>${maxRows}</b> filas.</div>
+    <div class="note agenda-note">Objetivo y hora local. <b>Una vez</b> se lanza hoy a esa hora (o mañana si ya pasó) y se repite cada día mientras siga guardada. <b>Semanal</b> se lanza solo los días marcados con una X en el grid L-M-X-J-V-S-D (1-7) y se repite cada semana, todos los meses, mientras siga guardada; hay que marcar al menos un día. Se permiten hasta <b>${maxRows}</b> filas.</div>
     <div class="agenda-grid" id="agenda-rows" role="grid" aria-label="Programación de escaneos">
       <div class="agenda-row agenda-row-head" role="row">
-        <span>Objetivo (IP / rango de red)</span><span>Día</span><span>Mes</span><span>Año</span><span>Hora</span><span>Acción</span><span>Recurrencia</span><span title="Enviar por Telegram">TG</span><span></span>
+        <span>Objetivo (IP / rango de red)</span><span>Hora</span><span>Acción</span><span>Recurrencia</span><span>Días (semanal)</span><span title="Enviar por Telegram">TG</span><span></span>
       </div>
       ${rowsHtml}
     </div>
@@ -2463,15 +2456,19 @@ async function saveAgenda() {
       continue;
     }
     const [hour, minute] = String(value("time") || "00:00").split(":");
+    const recurrence = value("recurrence") || "once";
+    const weekdays = recurrence === "weekly"
+      ? Array.from(wrap.querySelectorAll('[data-field="weekday"]:checked'))
+        .map((input) => Number(input.value))
+        .sort((a, b) => a - b)
+      : [];
     const row = {
       target,
-      day: Number(value("day")),
-      month: Number(value("month")),
-      year: Number(value("year")),
       hour: Number(hour),
       minute: Number(minute || 0),
       action: value("action"),
-      recurrence: value("recurrence") || "once",
+      recurrence,
+      weekdays,
       telegram: Boolean(wrap.querySelector('[data-field="telegram"]')?.checked),
       enabled: true,
     };
@@ -4208,6 +4205,12 @@ agendaLayer?.addEventListener("change", (event) => {
     state.agenda.simScan = event.target.value;
   } else if (event.target.id === "agenda-sim-alert") {
     state.agenda.simAlert = event.target.checked;
+  } else if (event.target.matches?.('[data-field="recurrence"]')) {
+    const wrap = event.target.closest(".agenda-row-wrap");
+    const weekly = event.target.value === "weekly";
+    wrap?.classList.toggle("is-weekly", weekly);
+    const days = wrap?.querySelector(".agenda-weekdays-wrap");
+    if (days) days.hidden = !weekly;
   }
 });
 

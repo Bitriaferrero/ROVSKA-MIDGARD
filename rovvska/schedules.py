@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 """Agenda de escaneos programados: acciones, validación y CRUD SQLite.
 
-La agenda admite como máximo seis filas. Cada fila guarda objetivo, fecha
-(día 1-31, mes, año), hora local, acción de la lista aprobada y recurrencia
-(una vez, diaria, semanal o mensual). El estado de la última ejecución y del
-envío por Telegram se conserva en la propia fila.
+La agenda admite como máximo seis filas. Cada fila guarda objetivo, hora
+local, acción de la lista aprobada y recurrencia: ``once`` ("Una vez", que se
+lanza cada día a esa hora mientras siga guardada) o ``weekly`` ("Semanal", que
+se lanza solo los días de la semana marcados). El estado de la última ejecución
+y del envío por Telegram se conserva en la propia fila.
 """
 
 from __future__ import annotations
 
-import calendar
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -20,7 +20,6 @@ from .scope import ScopeError, check_target
 
 
 MAX_ROWS = 6
-DAY_MAX = 31
 
 ACTIONS: list[dict[str, str]] = [
     {
@@ -58,11 +57,20 @@ ACTION_MAP = {item["id"]: item for item in ACTIONS}
 
 RECURRENCES: list[dict[str, str]] = [
     {"id": "once", "label": "Una vez"},
-    {"id": "daily", "label": "Diaria"},
     {"id": "weekly", "label": "Semanal"},
-    {"id": "monthly", "label": "Mensual"},
 ]
 RECURRENCE_MAP = {item["id"]: item for item in RECURRENCES}
+
+WEEKDAYS: list[dict[str, Any]] = [
+    {"id": 1, "letter": "L", "short": "Lun", "label": "Lunes"},
+    {"id": 2, "letter": "M", "short": "Mar", "label": "Martes"},
+    {"id": 3, "letter": "X", "short": "Mié", "label": "Miércoles"},
+    {"id": 4, "letter": "J", "short": "Jue", "label": "Jueves"},
+    {"id": 5, "letter": "V", "short": "Vie", "label": "Viernes"},
+    {"id": 6, "letter": "S", "short": "Sáb", "label": "Sábado"},
+    {"id": 7, "letter": "D", "short": "Dom", "label": "Domingo"},
+]
+WEEKDAY_MAP = {item["id"]: item for item in WEEKDAYS}
 
 STATUS_LABELS = {
     "": "Sin ejecutar",
@@ -90,6 +98,37 @@ def recurrence_label(recurrence: str) -> str:
     return item["label"] if item else "Una vez"
 
 
+def parse_weekdays(value: Any) -> list[int]:
+    """Normaliza los días de la semana (1=lunes ... 7=domingo)."""
+
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        parts: list[Any] = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        parts = list(value)
+    else:
+        raise ValueError("los días de la semana no tienen un formato válido")
+    result: set[int] = set()
+    for item in parts:
+        if isinstance(item, bool):
+            raise ValueError("día de la semana no válido")
+        try:
+            number = int(str(item).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("día de la semana no válido") from exc
+        if number < 1 or number > 7:
+            raise ValueError("el día de la semana debe estar entre 1 (lunes) y 7 (domingo)")
+        result.add(number)
+    return sorted(result)
+
+
+def weekdays_label(weekdays: list[int]) -> str:
+    return ", ".join(
+        WEEKDAY_MAP[day]["short"] for day in weekdays if day in WEEKDAY_MAP
+    )
+
+
 def _bool(value: Any, default: bool = False) -> bool:
     if value is None:
         return default
@@ -114,101 +153,95 @@ def _int(value: Any, field: str, low: int, high: int) -> int:
     return number
 
 
-def scheduled_datetime(row: dict) -> datetime:
-    return datetime(
-        int(row["year"]),
-        int(row["month"]),
-        int(row["day"]),
-        int(row["hour"]),
-        int(row.get("minute", 0) or 0),
-    )
-
-
 def slot_key(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M")
 
 
-def _monthly_occurrence(anchor: datetime, year: int, month: int) -> datetime:
-    day = min(anchor.day, calendar.monthrange(year, month)[1])
-    return anchor.replace(year=year, month=month, day=day)
+def _anchor_datetime(row: dict) -> datetime | None:
+    text = str(row.get("created_at") or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            return None
+
+
+def _scheduled_time(row: dict) -> tuple[int, int]:
+    hour = int(row.get("hour") or 0)
+    minute = int(row.get("minute") or 0)
+    return hour, minute
+
+
+def _occurrence_on(day, hour: int, minute: int) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute)
 
 
 def latest_occurrence(row: dict, now: datetime) -> datetime | None:
     """Última ocurrencia programada igual o anterior a ``now`` (o ``None``)."""
 
-    try:
-        anchor = scheduled_datetime(row)
-    except (TypeError, ValueError):
-        return None
+    hour, minute = _scheduled_time(row)
+    anchor = _anchor_datetime(row)
     recurrence = _recurrence(row)
-    if recurrence == "once":
-        return anchor if anchor <= now else None
-    if now < anchor:
-        return None
-    if recurrence == "daily":
-        days = (now.date() - anchor.date()).days
-        candidate = anchor + timedelta(days=days)
-        if candidate > now:
-            days -= 1
-        return anchor + timedelta(days=max(0, days))
     if recurrence == "weekly":
-        weeks = (now.date() - anchor.date()).days // 7
-        candidate = anchor + timedelta(days=7 * weeks)
-        if candidate > now:
-            weeks -= 1
-        if weeks < 0:
+        try:
+            days = set(parse_weekdays(row.get("weekdays")))
+        except ValueError:
             return None
-        return anchor + timedelta(days=7 * weeks)
-    if recurrence == "monthly":
-        year, month = now.year, now.month
-        while (year, month) >= (anchor.year, anchor.month):
-            candidate = _monthly_occurrence(anchor, year, month)
-            if candidate <= now:
-                return candidate
-            if month == 1:
-                year, month = year - 1, 12
-            else:
-                month -= 1
+        if not days:
+            return None
+        for offset in range(0, 8):
+            day = now.date() - timedelta(days=offset)
+            if day.isoweekday() not in days:
+                continue
+            candidate = _occurrence_on(day, hour, minute)
+            if candidate > now:
+                continue
+            if anchor is not None and candidate < anchor:
+                return None
+            return candidate
         return None
-    return None
+    candidate = _occurrence_on(now.date(), hour, minute)
+    if candidate > now:
+        candidate -= timedelta(days=1)
+    if anchor is not None and candidate < anchor:
+        return None
+    return candidate
 
 
 def next_occurrence(row: dict, now: datetime) -> datetime | None:
     """Próxima ocurrencia estrictamente posterior a ``now`` (o ``None``)."""
 
-    try:
-        anchor = scheduled_datetime(row)
-    except (TypeError, ValueError):
-        return None
+    hour, minute = _scheduled_time(row)
+    anchor = _anchor_datetime(row)
     recurrence = _recurrence(row)
-    if recurrence == "once":
-        return anchor if anchor > now else None
-    if now < anchor:
-        return anchor
-    if recurrence == "daily":
-        days = (now.date() - anchor.date()).days
-        candidate = anchor + timedelta(days=days)
-        if candidate <= now:
-            candidate += timedelta(days=1)
-        return candidate
     if recurrence == "weekly":
-        weeks = (now.date() - anchor.date()).days // 7
-        candidate = anchor + timedelta(days=7 * weeks)
-        while candidate <= now:
-            candidate += timedelta(days=7)
-        return candidate
-    if recurrence == "monthly":
-        year, month = max((anchor.year, anchor.month), (now.year, now.month))
-        for _ in range(2400):
-            candidate = _monthly_occurrence(anchor, year, month)
-            if candidate > now:
-                return candidate
-            if month == 12:
-                year, month = year + 1, 1
-            else:
-                month += 1
+        try:
+            days = set(parse_weekdays(row.get("weekdays")))
+        except ValueError:
+            return None
+        if not days:
+            return None
+        for offset in range(0, 8):
+            day = now.date() + timedelta(days=offset)
+            if day.isoweekday() not in days:
+                continue
+            candidate = _occurrence_on(day, hour, minute)
+            if candidate <= now:
+                continue
+            if anchor is not None and candidate < anchor:
+                continue
+            return candidate
         return None
-    return None
+    candidate = _occurrence_on(now.date(), hour, minute)
+    if candidate <= now:
+        candidate += timedelta(days=1)
+    if anchor is not None and candidate < anchor:
+        candidate = anchor
+    return candidate
 
 
 def due_state(row: dict, now: datetime, grace_minutes: int = 15) -> str:
@@ -219,20 +252,12 @@ def due_state(row: dict, now: datetime, grace_minutes: int = 15) -> str:
     status = str(row.get("last_status") or "")
     if status in {"queued", "running"}:
         return "busy"
-    try:
-        when = scheduled_datetime(row)
-    except (TypeError, ValueError):
-        return "inactive"
-    occurrence = (
-        latest_occurrence(row, now) if _recurrence(row) != "once" else when
-    )
+    occurrence = latest_occurrence(row, now)
     if occurrence is None:
         return "not_due"
     slot = slot_key(occurrence)
     if str(row.get("last_slot") or "") == slot:
         return "done"
-    if now < occurrence:
-        return "not_due"
     if now > occurrence + timedelta(minutes=max(1, int(grace_minutes))):
         return "missed"
     return "due"
@@ -242,6 +267,10 @@ def _public_row(row: dict) -> dict:
     status = str(row.get("last_status") or "")
     action = str(row.get("action") or "")
     recurrence = _recurrence(row)
+    try:
+        days = parse_weekdays(row.get("weekdays")) if recurrence == "weekly" else []
+    except ValueError:
+        days = []
     telegram_info = db.json_loads(row.get("last_telegram_json"), {}) or {}
     upcoming = (
         next_occurrence(row, datetime.now())
@@ -261,16 +290,14 @@ def _public_row(row: dict) -> dict:
         "profile": row.get("profile", ""),
         "recurrence": recurrence,
         "recurrence_label": recurrence_label(recurrence),
+        "weekdays": days,
+        "weekdays_label": weekdays_label(days),
         "authorization": bool(row.get("authorization")),
         "enabled": bool(row.get("enabled", 1)),
         "telegram": bool(row.get("telegram", 1)),
         "created_at": row.get("created_at", ""),
         "updated_at": row.get("updated_at", ""),
-        "scheduled_at": (
-            f"{int(row.get('year') or 0):04d}-{int(row.get('month') or 0):02d}-"
-            f"{int(row.get('day') or 0):02d} {int(row.get('hour') or 0):02d}:"
-            f"{int(row.get('minute') or 0):02d}:00"
-        ),
+        "scheduled_at": upcoming.strftime("%Y-%m-%d %H:%M:%S") if upcoming else "",
         "next_run_at": upcoming.strftime("%Y-%m-%d %H:%M") if upcoming else "",
         "last_slot": row.get("last_slot", ""),
         "last_run_at": row.get("last_run_at", ""),
@@ -285,14 +312,14 @@ def _public_row(row: dict) -> dict:
 
 def list_schedules() -> list[dict]:
     rows = db.query(
-        "SELECT * FROM schedules ORDER BY year, month, day, hour, minute, created_at"
+        "SELECT * FROM schedules ORDER BY hour, minute, created_at"
     )
     return [_public_row(row) for row in rows]
 
 
 def raw_schedules() -> list[dict]:
     return db.query(
-        "SELECT * FROM schedules ORDER BY year, month, day, hour, minute, created_at"
+        "SELECT * FROM schedules ORDER BY hour, minute, created_at"
     )
 
 
@@ -304,9 +331,9 @@ def payload() -> dict:
     return {
         "server_now": db.utc_now(),
         "max_rows": MAX_ROWS,
-        "day_max": DAY_MAX,
         "actions": ACTIONS,
         "recurrences": RECURRENCES,
+        "weekdays": WEEKDAYS,
         "schedules": list_schedules(),
         "telegram": telegram.config_status(),
     }
@@ -335,17 +362,8 @@ def _normalize_row(
     if rid and current is None:
         raise ValueError(f"fila {index}: la programación ya no existe; recarga la agenda")
 
-    day = _int(row.get("day"), "el día", 1, DAY_MAX)
-    month = _int(row.get("month"), "el mes", 1, 12)
-    year = _int(row.get("year"), "el año", 2020, 2100)
     hour = _int(row.get("hour"), "la hora", 0, 23)
     minute = _int(row.get("minute", 0), "los minutos", 0, 59)
-    try:
-        when = datetime(year, month, day, hour, minute)
-    except ValueError as exc:
-        raise ValueError(
-            f"fila {index}: la fecha {day:02d}/{month:02d}/{year} no existe"
-        ) from exc
 
     action = str(row.get("action") or "").strip()
     action_info = ACTION_MAP.get(action)
@@ -361,6 +379,23 @@ def _normalize_row(
         if recurrence not in RECURRENCE_MAP:
             raise ValueError(f"fila {index}: recurrencia no válida")
 
+    if recurrence == "weekly":
+        try:
+            if row.get("weekdays") is not None:
+                weekdays = parse_weekdays(row.get("weekdays"))
+            elif current is not None:
+                weekdays = parse_weekdays(current.get("weekdays"))
+            else:
+                weekdays = []
+        except ValueError as exc:
+            raise ValueError(f"fila {index}: {exc}") from exc
+        if not weekdays:
+            raise ValueError(
+                f"fila {index}: marca al menos un día de la semana (lunes a domingo)"
+            )
+    else:
+        weekdays = []
+
     authorization = (
         _bool(row.get("authorization"), global_authorization)
         if row.get("authorization") is not None
@@ -371,29 +406,29 @@ def _normalize_row(
 
     core_changed = True
     if current is not None:
+        try:
+            current_weekdays = (
+                parse_weekdays(current.get("weekdays"))
+                if _recurrence(current) == "weekly"
+                else []
+            )
+        except ValueError:
+            current_weekdays = []
         core_changed = any(
             (
                 str(current.get("target") or "") != target,
-                int(current.get("day") or 0) != day,
-                int(current.get("month") or 0) != month,
-                int(current.get("year") or 0) != year,
                 int(current.get("hour") or 0) != hour,
                 int(current.get("minute") or 0) != minute,
                 str(current.get("action") or "") != action,
                 str(current.get("profile") or "") != profile,
                 _recurrence(current) != recurrence,
+                current_weekdays != weekdays,
             )
         )
         if core_changed and str(current.get("last_status") or "") in {"queued", "running"}:
             raise ValueError(
                 f"fila {index}: hay un escaneo en curso; espera antes de cambiar su programación"
             )
-
-    if core_changed and when <= now:
-        raise ValueError(
-            f"fila {index}: la fecha y hora deben ser futuras "
-            f"({when:%d/%m/%Y %H:%M})"
-        )
 
     decision = check_target(target, settings, authorization)
     if not decision.allowed:
@@ -402,6 +437,7 @@ def _normalize_row(
     if current is not None:
         created_at = str(current.get("created_at") or now_text)
         if core_changed:
+            created_at = now_text
             last = {
                 "last_slot": "",
                 "last_run_at": "",
@@ -435,20 +471,20 @@ def _normalize_row(
     return {
         "id": schedule_id,
         "target": target,
-        "day": day,
-        "month": month,
-        "year": year,
+        "day": 1,
+        "month": 1,
+        "year": now.year,
         "hour": hour,
         "minute": minute,
         "action": action,
         "profile": profile,
         "recurrence": recurrence,
+        "weekdays": ",".join(str(day) for day in weekdays),
         "authorization": 1 if authorization else 0,
         "enabled": 1 if enabled else 0,
         "telegram": 1 if notify_telegram else 0,
         "created_at": created_at,
         "updated_at": now_text,
-        "when": when,
         **last,
     }
 
@@ -523,7 +559,6 @@ def save_schedules(
             conn.execute("DELETE FROM schedules WHERE id=?", (rid,))
         for item in normalized:
             item = dict(item)
-            item.pop("when", None)
             columns = (
                 "id",
                 "target",
@@ -535,6 +570,7 @@ def save_schedules(
                 "action",
                 "profile",
                 "recurrence",
+                "weekdays",
                 "authorization",
                 "enabled",
                 "telegram",
