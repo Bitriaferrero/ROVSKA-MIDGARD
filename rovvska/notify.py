@@ -63,6 +63,44 @@ def _severity_rank(severity: str) -> int:
         return len(SEV_ORDER)
 
 
+def _host_name(host: dict) -> str:
+    name = str(host.get("name") or "").strip()
+    if name:
+        return name
+    for candidate in host.get("hostnames") or []:
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _host_names(hosts: list[dict]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    for host in hosts:
+        ip = str(host.get("ip") or "").strip()
+        name = _host_name(host)
+        if ip and name:
+            names[ip] = name
+    return names
+
+
+def _host_ref(ip: object, names: dict[str, str] | None = None) -> str:
+    ip_text = str(ip or "").strip()
+    if not ip_text:
+        return "—"
+    name = str((names or {}).get(ip_text) or "").strip()
+    if name and name.lower() != ip_text.lower():
+        return f"<b>{_esc(name)}</b> (<code>{_esc(ip_text)}</code>)"
+    return f"<code>{_esc(ip_text)}</code>"
+
+
+def _date_label(scanned_at: object) -> str:
+    text = str(scanned_at or "").strip()
+    if not text:
+        return "sin fecha"
+    return text.split(" ", 1)[0]
+
+
 def _clip_html(text: str, limit: int = TELEGRAM_LIMIT) -> str:
     if len(text) <= limit:
         return text
@@ -188,6 +226,7 @@ def _changes_from_compare(base_id: str, scan_id: str) -> dict:
     changes["new_hosts"] = [
         {
             "ip": host.get("ip", ""),
+            "name": _host_name(host),
             "os": host.get("os", ""),
             "risk": host.get("risk", 0),
         }
@@ -415,6 +454,7 @@ def _top_hosts(hosts: list[dict]) -> list[dict]:
         rows.append(
             {
                 "ip": str(host.get("ip") or ""),
+                "name": _host_name(host),
                 "risk": risk,
                 "label": str(meta.get("label") or ""),
                 "cls": str(meta.get("cls") or "ok"),
@@ -431,7 +471,8 @@ def _top_hosts(hosts: list[dict]) -> list[dict]:
 
 def _render_summary_html(digest: dict) -> str:
     target = digest["target"]
-    target_html = f"<code>{_esc(target)}</code>"
+    host_names = digest.get("host_names") or {}
+    target_html = _host_ref(target, host_names)
     risk = digest["risk"]
     counts = digest["counts"]
     lines: list[str] = []
@@ -445,7 +486,10 @@ def _render_summary_html(digest: dict) -> str:
             f"perfil <code>{_esc(digest.get('profile', ''))}</code>"
         )
     lines.append(f"🎯 <b>Objetivo:</b> {target_html}")
-    lines.append(f"🕒 <b>Fecha:</b> {_esc(digest.get('scanned_at', ''))}")
+    lines.append(
+        f"📅 <b>Día:</b> {_esc(_date_label(digest.get('scanned_at')))} · "
+        f"🕒 <b>Fecha:</b> {_esc(digest.get('scanned_at', ''))}"
+    )
     lines.append(
         f"⚙️ <b>Perfil:</b> <code>{_esc(digest.get('profile', ''))}</code> · "
         f"<b>Riesgo:</b> {int(risk.get('score', 0) or 0)}/100 "
@@ -484,9 +528,15 @@ def _render_summary_html(digest: dict) -> str:
         for item in ports[:12]:
             detail = " ".join(part for part in (item.get("product"), item.get("version")) if part)
             detail = f" · {_esc(detail)}" if detail else ""
+            port_hosts = list(item.get("hosts") or [])
+            hosts_txt = ", ".join(_host_ref(ip, host_names) for ip in port_hosts[:3])
+            if len(port_hosts) > 3:
+                hosts_txt += f" +{len(port_hosts) - 3}"
+            hosts_suffix = f" · {hosts_txt}" if hosts_txt else ""
             lines.append(
                 f"• <code>{item['port']}/{_esc(item['proto'])}</code> "
                 f"{_esc(item.get('name', ''))}{detail} — {item.get('count', 0)} host(s)"
+                f"{hosts_suffix}"
             )
         if len(ports) > 12:
             lines.append(f"… y {len(ports) - 12} puerto(s) más")
@@ -497,11 +547,13 @@ def _render_summary_html(digest: dict) -> str:
     cves = digest.get("cves") or []
     if cves:
         for item in cves[:10]:
-            hosts = ", ".join(item.get("hosts") or []) or "—"
+            hosts = ", ".join(
+                _host_ref(ip, host_names) for ip in (item.get("hosts") or [])
+            ) or "—"
             titles = "; ".join(item.get("titles") or []) or "servicio afectado"
             lines.append(
                 f"• <b>{_esc(item['cve'])}</b> · {_esc(item['severity'])} · "
-                f"{_esc(hosts)} — {_esc(titles)}"
+                f"{hosts} — {_esc(titles)}"
             )
         if len(cves) > 10:
             lines.append(f"… y {len(cves) - 10} CVE(s) más")
@@ -519,7 +571,7 @@ def _render_summary_html(digest: dict) -> str:
             cve_txt = f" ({_esc(', '.join(item.get('cves') or []))})" if item.get("cves") else ""
             lines.append(
                 f"• [{_esc(item['severity'])}] {_esc(item['title'])} — "
-                f"<code>{_esc(item['host'])}</code>{cve_txt}"
+                f"{_host_ref(item['host'], host_names)}{cve_txt}"
             )
         if len(affected) > 5:
             lines.append(f"… y {len(affected) - 5} hallazgo(s) más")
@@ -536,8 +588,11 @@ def _render_summary_html(digest: dict) -> str:
                 )
                 extra = f" · {_esc(counts_txt)}" if counts_txt else ""
                 os_txt = f" · {_esc(item['os'])}" if item.get("os") else ""
+                name_map = dict(host_names)
+                if item.get("name"):
+                    name_map[item.get("ip", "")] = item["name"]
                 lines.append(
-                    f"• <code>{_esc(item['ip'])}</code> — riesgo <b>{item['risk']}</b>"
+                    f"• {_host_ref(item.get('ip'), name_map)} — riesgo <b>{item['risk']}</b>"
                     f"{extra}{os_txt}"
                 )
             if len(hosts) > 8:
@@ -577,14 +632,19 @@ def _render_alert_html(digest: dict) -> str:
     changes = digest.get("changes") or {}
     if not changes.get("has_alert"):
         return ""
+    host_names = digest.get("host_names") or {}
     lines: list[str] = ["🚨🔴 <b>ALERTA ROJA · CAMBIOS NUEVOS</b> 🔴🚨"]
     if changes.get("simulated"):
         lines.append("🧪 <b>Simulación de alerta</b> (datos de ejemplo)")
-    lines.append(f"🎯 <b>Objetivo:</b> <code>{_esc(digest['target'])}</code>")
+    lines.append(
+        f"📅 <b>Día:</b> {_esc(_date_label(digest.get('scanned_at')))} · "
+        f"🕒 <b>Fecha:</b> {_esc(digest.get('scanned_at', ''))}"
+    )
+    lines.append(f"🎯 <b>Objetivo:</b> {_host_ref(digest['target'], host_names)}")
     baseline = changes.get("baseline") or {}
     if baseline:
         lines.append(
-            f"🕒 <b>Línea base:</b> {_esc(baseline.get('scanned_at', ''))} · "
+            f"🕘 <b>Línea base:</b> {_esc(baseline.get('scanned_at', ''))} · "
             f"<code>{_esc(baseline.get('scan_id', ''))}</code>"
         )
     delta = changes.get("delta") or {}
@@ -601,7 +661,7 @@ def _render_alert_html(digest: dict) -> str:
             suffix = f" ({_esc(cves)})" if cves else ""
             lines.append(
                 f"• <b>[{_esc(normalize_severity(item.get('severity')))}]</b> "
-                f"{_esc(item.get('title', ''))} — <code>{_esc(item.get('host', ''))}</code>{suffix}"
+                f"{_esc(item.get('title', ''))} — {_host_ref(item.get('host'), host_names)}{suffix}"
             )
         if len(ordered) > 8:
             lines.append(f"… y {len(ordered) - 8} hallazgo(s) nuevo(s) más")
@@ -614,7 +674,8 @@ def _render_alert_html(digest: dict) -> str:
             detail = " ".join(part for part in (item.get("product"), item.get("version")) if part)
             detail = f" {_esc(detail)}" if detail else ""
             lines.append(
-                f"• <code>{_esc(item.get('ip', ''))}:{item.get('port')}/{_esc(item.get('proto', 'tcp'))}</code> "
+                f"• {_host_ref(item.get('ip'), host_names)} · "
+                f"<code>{item.get('port')}/{_esc(item.get('proto', 'tcp'))}</code> "
                 f"<b>{_esc(item.get('name', 'desconocido'))}</b>{detail}"
             )
         if len(new_ports) > 8:
@@ -631,7 +692,8 @@ def _render_alert_html(digest: dict) -> str:
                     f"{field}: {values.get('before', '')} → {values.get('after', '')}"
                 )
             lines.append(
-                f"• <code>{_esc(item.get('ip', ''))}:{item.get('port')}/{_esc(item.get('proto', 'tcp'))}</code> "
+                f"• {_host_ref(item.get('ip'), host_names)} · "
+                f"<code>{item.get('port')}/{_esc(item.get('proto', 'tcp'))}</code> "
                 f"{_esc(item.get('name', ''))} — {_esc('; '.join(parts))}"
             )
         if len(changed_ports) > 6:
@@ -643,7 +705,9 @@ def _render_alert_html(digest: dict) -> str:
         lines.append(f"🆕 <b>Hosts nuevos ({len(new_hosts)})</b>")
         for item in new_hosts[:8]:
             os_txt = f" · {_esc(item.get('os'))}" if item.get("os") else ""
-            lines.append(f"• <code>{_esc(item.get('ip', ''))}</code>{os_txt}")
+            name = item.get("name") or host_names.get(item.get("ip", ""), "")
+            host_ref = _host_ref(item.get("ip"), {item.get("ip", ""): name} if name else {})
+            lines.append(f"• {host_ref}{os_txt}")
         if len(new_hosts) > 8:
             lines.append(f"… y {len(new_hosts) - 8} host(s) nuevo(s) más")
         lines.append("")
@@ -653,7 +717,7 @@ def _render_alert_html(digest: dict) -> str:
         lines.append(f"⚠️ <b>Aumentos de severidad ({len(increases)})</b>")
         for item in increases[:6]:
             lines.append(
-                f"• <code>{_esc(item.get('host', ''))}</code> {_esc(item.get('title', ''))}: "
+                f"• {_host_ref(item.get('host'), host_names)} {_esc(item.get('title', ''))}: "
                 f"{_esc(item.get('before', ''))} → {_esc(item.get('after', ''))}"
             )
         lines.append("")
@@ -673,7 +737,7 @@ def _render_alert_html(digest: dict) -> str:
                 f"• <b>{_esc(item.get('cve', ''))}</b> · "
                 f"[{_esc(normalize_severity(item.get('severity')))}] "
                 f"{_esc(item.get('title', ''))} — "
-                f"<code>{_esc(item.get('host', ''))}</code>"
+                f"{_host_ref(item.get('host'), host_names)}"
             )
         if len(ordered) > 8:
             lines.append(f"… y {len(ordered) - 8} CVE(s) nueva(s) más")
@@ -750,6 +814,7 @@ def build_digest(
         "open_ports": open_ports[:40],
         "cves": cves,
         "affected": affected,
+        "host_names": _host_names(hosts),
         "top_hosts": _top_hosts(hosts),
         "mitre": _mitre_summary(rep),
         "unconsulted_cves": _unconsulted_cves(rep),
@@ -780,7 +845,9 @@ def _chart_caption(digest: dict) -> str:
         "\n".join(
             (
                 prefix,
-                f"Objetivo: <code>{_esc(digest.get('target', ''))}</code>",
+                f"📅 Día: <b>{_esc(_date_label(digest.get('scanned_at')))}</b> · "
+                f"🕒 {_esc(digest.get('scanned_at', ''))}",
+                f"Objetivo: {_host_ref(digest.get('target', ''), digest.get('host_names') or {})}",
                 f"Riesgo: <b>{int(digest.get('risk', {}).get('score', 0) or 0)}/100</b> "
                 f"({_esc(digest.get('risk', {}).get('label', ''))})",
                 " · ".join(f"{sev}: {int(counts.get(sev, 0) or 0)}" for sev in SEV_ORDER),
@@ -794,6 +861,7 @@ def _preview_sections_html(digest: dict) -> str:
     counts = digest.get("counts") or {}
     risk = digest.get("risk") or {}
     chips = [
+        f"<span class='chip'>día <b>{_esc(_date_label(digest.get('scanned_at')))}</b></span>",
         f"<span class='chip'>objetivo <b>{_esc(digest.get('target', ''))}</b></span>",
         f"<span class='chip'>perfil <b>{_esc(digest.get('profile', ''))}</b></span>",
         f"<span class='chip'>riesgo <b>{int(risk.get('score', 0) or 0)}/100 · {_esc(risk.get('label', ''))}</b></span>",
@@ -842,6 +910,7 @@ def _preview_sections_html(digest: dict) -> str:
         ports_html = "<div class='muted small'>Sin puertos abiertos detectados.</div>"
 
     cves = digest.get("cves") or []
+    host_names = digest.get("host_names") or {}
     if cves:
         cves_html = (
             "<div class='table-wrap'><table><thead><tr><th>CVE</th><th>Severidad</th>"
@@ -850,7 +919,7 @@ def _preview_sections_html(digest: dict) -> str:
                 "<tr>"
                 f"<td class='mono'>{_esc(item['cve'])}</td>"
                 f"<td><span class='badge {_sev_cls(item['severity'])}'>{_esc(item['severity'])}</span></td>"
-                f"<td class='mono'>{_esc(', '.join(item.get('hosts') or []) or '—')}</td>"
+                f"<td>{', '.join(_host_ref(ip, host_names) for ip in (item.get('hosts') or [])) or '—'}</td>"
                 f"<td>{_esc('; '.join(item.get('titles') or []) or '—')}</td>"
                 "</tr>"
                 for item in cves[:10]
@@ -869,7 +938,7 @@ def _preview_sections_html(digest: dict) -> str:
         cves_html += "<div class='agenda-list' style='margin-top:8px'>" + "".join(
             f"<div class='agenda-list-row'><span><span class='badge {_sev_cls(item['severity'])}'>"
             f"{_esc(item['severity'])}</span> {_esc(item['title'])} "
-            f"<code>{_esc(item['host'])}</code></span></div>"
+            f"{_host_ref(item['host'], host_names)}</span></div>"
             for item in affected[:6]
         ) + "</div>"
 
@@ -879,6 +948,7 @@ def _preview_sections_html(digest: dict) -> str:
         if hosts:
             rows = "".join(
                 "<tr>"
+                f"<td><b>{_esc(item.get('name') or '—')}</b></td>"
                 f"<td class='mono'>{_esc(item['ip'])}</td>"
                 f"<td><b>{item['risk']}</b> {_esc(item.get('label', ''))}</td>"
                 f"<td>{_esc(item.get('os', '') or '—')}</td>"
@@ -888,7 +958,7 @@ def _preview_sections_html(digest: dict) -> str:
             )
             top_hosts_html = (
                 "<div class='chart-card'><div class='chart-title'>Hosts con más riesgo</div>"
-                "<div class='table-wrap'><table><thead><tr><th>IP</th><th>Riesgo</th>"
+                "<div class='table-wrap'><table><thead><tr><th>Nombre</th><th>IP</th><th>Riesgo</th>"
                 "<th>SO</th><th class='num'>Puertos</th></tr></thead><tbody>"
                 + rows
                 + "</tbody></table></div></div>"

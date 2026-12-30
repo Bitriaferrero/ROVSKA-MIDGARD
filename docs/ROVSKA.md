@@ -490,8 +490,9 @@ añade `attack`, `frameworks`, `operations`, `tools`, `stats`, `limitations` y
   y no la lanza a destiempo. Tras un reinicio, las filas que quedaron en curso
   se reconcilian sin relanzarse.
 - Al terminar, el informe se resume y se envía por Telegram (si hay token y
-  chat configurados): mensaje principal con severidad, servicios más vistos,
-  puertos abiertos, CVEs y servicios afectados, hosts con más riesgo (en rangos),
+  chat configurados): mensaje principal con fecha/día del escaneo, severidad,
+  servicios más vistos, puertos abiertos, CVEs y servicios afectados, hosts con
+  más riesgo (en rangos, mostrando nombre de host e IP cuando se conoce),
   resumen MITRE ATT&CK y estado de CVEs no consultadas; gráfica de severidad en
   PNG generada sin dependencias; HTML adjunto y PDF bajo demanda. Si se detecta
   un servicio, puerto, host o fallo nuevo respecto al escaneo anterior del

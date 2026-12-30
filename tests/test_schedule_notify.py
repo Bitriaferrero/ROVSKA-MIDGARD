@@ -77,6 +77,7 @@ def _add_host(
     os_name: str = "Linux",
     risk: int = 30,
     severity_counts: dict | None = None,
+    hostnames: list[str] | None = None,
 ) -> None:
     extra = {
         "risk": risk,
@@ -87,7 +88,17 @@ def _add_host(
         conn.execute(
             "INSERT INTO hosts (scan_id, ip, mac, vendor, hostnames_json, os, type, risk, extra_json) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
-            (scan_id, ip, "", "", "[]", os_name, "Servidor", risk, db.json_dumps(extra)),
+            (
+                scan_id,
+                ip,
+                "",
+                "",
+                db.json_dumps(hostnames or []),
+                os_name,
+                "Servidor",
+                risk,
+                db.json_dumps(extra),
+            ),
         )
 
 
@@ -638,8 +649,11 @@ class NotifyDigestTests(unittest.TestCase):
             "2026-12-29 10:00:00",
             stats={"reports": {"html": str(html_path)}},
         )
-        _add_host("scan_new", "10.0.0.5", risk=85, severity_counts={"CRÍTICO": 1, "BAJO": 1})
-        _add_host("scan_new", "10.0.0.42", risk=45)
+        _add_host(
+            "scan_new", "10.0.0.5", risk=85,
+            severity_counts={"CRÍTICO": 1, "BAJO": 1}, hostnames=["web-01.local"],
+        )
+        _add_host("scan_new", "10.0.0.42", risk=45, hostnames=["nas-01.local"])
         _add_port("scan_new", "10.0.0.5", 22, "ssh", product="OpenSSH", version="9.0")
         _add_port("scan_new", "10.0.0.5", 6379, "redis", product="Redis", version="7.0.0")
         _add_port("scan_new", "10.0.0.42", 8080, "http-proxy")
@@ -664,6 +678,9 @@ class NotifyDigestTests(unittest.TestCase):
         self.assertTrue(digest["is_range"])
         self.assertTrue(digest["show_top_hosts"])
         self.assertEqual(digest["top_hosts"][0]["ip"], "10.0.0.5")
+        self.assertEqual(digest["top_hosts"][0]["name"], "web-01.local")
+        self.assertEqual(digest["host_names"]["10.0.0.5"], "web-01.local")
+        self.assertEqual(digest["host_names"]["10.0.0.42"], "nas-01.local")
         self.assertEqual(digest["open_ports_count"], 3)
         self.assertEqual(digest["unique_services"], 3)
         top_names = [item["name"] for item in digest["top_services"]]
@@ -680,11 +697,19 @@ class NotifyDigestTests(unittest.TestCase):
         self.assertIn("Redis expuesto sin autenticación", [item["title"] for item in changes["new_findings"]])
         alert = digest["messages"]["alert"]
         self.assertIn("ALERTA ROJA", alert)
+        self.assertIn("Día:</b> 2026-12-29", alert)
+        self.assertIn("web-01.local", alert)
+        self.assertIn("10.0.0.5", alert)
+        self.assertIn("nas-01.local", alert)
         self.assertIn("6379", alert)
         self.assertIn("Redis expuesto sin autenticación", alert)
         summary = digest["messages"]["summary"]
         self.assertIn("Servicios más vistos", summary)
         self.assertIn("Puertos abiertos", summary)
+        self.assertIn("Día:</b> 2026-12-29", summary)
+        self.assertIn("web-01.local", summary)
+        self.assertIn("10.0.0.5", summary)
+        self.assertIn("nas-01.local", summary)
         self.assertIn("CVE-2022-0543", summary)
         self.assertIn("Hosts con más riesgo", summary)
         self.assertIn("MITRE ATT&amp;CK", summary)
